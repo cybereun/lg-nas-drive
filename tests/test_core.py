@@ -136,3 +136,13 @@ def test_rclone_obscure_if_present() -> None:
     if rclone:
         ob = obscure_rclone_password(rclone, "test-pass-123")
         assert ob and ob != "test-pass-123"
+
+
+def test_version_comparison() -> None:
+    from lgnas.updater import is_newer_version, parse_version
+
+    assert parse_version("v1.0.2") == (1, 0, 2)
+    assert is_newer_version("v1.0.2", "1.0.1") is True
+    assert is_newer_version("1.1.0", "1.0.9") is True
+    assert is_newer_version("1.0.2", "1.0.2") is False
+    assert is_newer_version("1.0.0", "1.0.2") is False

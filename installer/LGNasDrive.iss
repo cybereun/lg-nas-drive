@@ -2,7 +2,7 @@
 ; Automatically installs WinFsp driver (if missing) + LGNasDrive.exe + bundled rclone.exe
 
 #define MyAppName "LG NAS Drive (NC5)"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "Lebi (cybereun)"
 #define MyAppURL "https://github.com/cybereun/lg-nas-drive"
 #define MyAppExeName "LGNasDrive.exe"
@@ -63,8 +63,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Install WinFsp virtual drive driver silently ONLY if not already installed
 Filename: "msiexec.exe"; Parameters: "/i ""{app}\vendor\{#WinFspMsiName}"" /qn /norestart"; StatusMsg: "가상 드라이브 드라이버(WinFsp)를 설치하고 있습니다..."; Check: NeedsWinFsp; Flags: waituntilterminated
-; Launch app right after installation
-Filename: "{app}\{#MyAppExeName}"; Description: "{#MyAppName} 지금 실행하기"; Flags: nowait postinstall skipifsilent
+; Interactive install: launch as normal logged-in user
+Filename: "{app}\{#MyAppExeName}"; Description: "{#MyAppName} 지금 실행하기"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; Auto-update silent install (/RELAUNCH=1): automatically relaunch as normal logged-in user
+Filename: "{app}\{#MyAppExeName}"; Check: ShouldRelaunchAfterSilent; Flags: nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM LGNasDrive.exe"; Flags: runhidden; RunOnceId: "KillLGNasApp"
@@ -79,4 +81,9 @@ begin
     RegKeyExists(HKLM, 'SOFTWARE\WOW6432Node\WinFsp') or
     RegKeyExists(HKLM, 'SOFTWARE\WinFsp')
   );
+end;
+
+function ShouldRelaunchAfterSilent(): Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;

@@ -24,6 +24,7 @@ class TrayController:
         on_refresh_cache,
         on_open_admin,
         on_send_wol,
+        on_check_update,
         on_quit,
     ) -> None:
         self.manager = manager
@@ -34,6 +35,7 @@ class TrayController:
         self._on_refresh_cache = on_refresh_cache
         self._on_open_admin = on_open_admin
         self._on_send_wol = on_send_wol
+        self._on_check_update = on_check_update
         self._on_quit = on_quit
 
         self.tray = QSystemTrayIcon()
@@ -127,6 +129,10 @@ class TrayController:
         self.menu.addAction(act_wol)
 
         self.menu.addSeparator()
+
+        act_update = QAction("⬆  업데이트 확인", self.menu)
+        act_update.triggered.connect(self._on_check_update)
+        self.menu.addAction(act_update)
 
         act_open = QAction("⚙  설정 창 열기", self.menu)
         act_open.triggered.connect(self._on_show_window)

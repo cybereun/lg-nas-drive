@@ -8,7 +8,7 @@ import subprocess
 import threading
 import webbrowser
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -57,8 +58,50 @@ from ..network import (
     send_wol,
     test_ftp_login,
 )
+from ..updater import (
+    ReleaseInfo,
+    check_for_update,
+    download_installer,
+    launch_silent_upgrade,
+)
 from .drive_dialog import DriveMappingDialog
 from .tray import TrayController
+
+
+class _UpdateCheckWorker(QThread):
+    finished = Signal(bool, object, str, bool)  # has_update, ReleaseInfo|None, msg, manual
+
+    def __init__(self, manual: bool = False) -> None:
+        super().__init__()
+        self.manual = manual
+
+    def run(self) -> None:
+        has_update, info, msg = check_for_update(APP_VERSION)
+        self.finished.emit(has_update, info, msg, self.manual)
+
+
+class _UpdateDownloadWorker(QThread):
+    progress = Signal(int, int)
+    finished = Signal(bool, str, str)  # ok, installer_path, error_msg
+
+    def __init__(self, release: ReleaseInfo) -> None:
+        super().__init__()
+        self.release = release
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        try:
+            path = download_installer(
+                self.release,
+                progress_cb=lambda done, total: self.progress.emit(done, total),
+                cancel_check=lambda: self._cancelled,
+            )
+            self.finished.emit(True, str(path), "")
+        except Exception as exc:
+            self.finished.emit(False, "", str(exc))
 
 
 class _DiagnosticWorker(QThread):
@@ -238,6 +281,9 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._diag_worker: _DiagnosticWorker | None = None
         self._login_worker: _LoginTestWorker | None = None
+        self._update_check_worker: _UpdateCheckWorker | None = None
+        self._update_dl_worker: _UpdateDownloadWorker | None = None
+        self._pending_release: ReleaseInfo | None = None
 
         self.setWindowTitle(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
         self.setWindowIcon(make_qicon())
@@ -267,12 +313,21 @@ class MainWindow(QMainWindow):
             on_refresh_cache=self._on_refresh_dir_caches,
             on_open_admin=self._on_open_admin_web,
             on_send_wol=self._on_send_wol,
+            on_check_update=lambda: self._start_update_check(manual=True),
             on_quit=self.quit_application,
         )
 
         self._refresh_ui()
         self.manager.start_watchdog()
-        self.manager.log(f"{APP_DISPLAY_NAME} 시작됨 (내부 주소: {self.settings.lan_host})")
+        self.manager.log(f"{APP_DISPLAY_NAME} v{APP_VERSION} 시작됨 (내부 주소: {self.settings.lan_host})")
+
+        # Periodic GitHub Release auto-update checker (4s after launch + every 6h)
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(6 * 60 * 60 * 1000)
+        self._update_timer.timeout.connect(lambda: self._start_update_check(manual=False))
+        self._update_timer.start()
+        if self.settings.auto_check_updates:
+            QTimer.singleShot(4000, lambda: self._start_update_check(manual=False))
 
         # If credentials exist and auto-connect enabled, connect right away
         if self.settings.auto_connect_on_start and self.settings.username:
@@ -348,6 +403,32 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(14)
+
+        # Optional auto-update banner (shown when a newer GitHub Release is available)
+        self.update_banner = QFrame()
+        self.update_banner.setStyleSheet(
+            "QFrame { background-color: #ECFDF5; border: 1px solid #10B981; border-radius: 10px; }"
+        )
+        ub_vbox = QVBoxLayout(self.update_banner)
+        ub_vbox.setContentsMargins(14, 10, 14, 10)
+        ub_vbox.setSpacing(6)
+        ub_top = QHBoxLayout()
+        self.lbl_update_banner = QLabel("🎉 새 버전이 출시되었습니다!")
+        self.lbl_update_banner.setStyleSheet("color: #065F46; font-weight: 700; border: none;")
+        self.lbl_update_banner.setWordWrap(True)
+        ub_top.addWidget(self.lbl_update_banner, 1)
+        self.btn_install_update = QPushButton("⬇ 지금 업데이트 및 재실행")
+        self.btn_install_update.setObjectName("SuccessBtn")
+        self.btn_install_update.clicked.connect(self._on_start_update_download)
+        ub_top.addWidget(self.btn_install_update)
+        ub_vbox.addLayout(ub_top)
+        self.update_progress = QProgressBar()
+        self.update_progress.setRange(0, 100)
+        self.update_progress.setVisible(False)
+        self.update_progress.setFixedHeight(16)
+        ub_vbox.addWidget(self.update_progress)
+        self.update_banner.setVisible(False)
+        layout.addWidget(self.update_banner)
 
         # Optional WinFsp warning banner (hidden if installed)
         self.winfsp_banner = QFrame()
@@ -555,6 +636,7 @@ class MainWindow(QMainWindow):
         self.chk_auto_switch = QCheckBox("네트워크 변경 감지 시 내부망 ↔ 외부망 자동 전환 및 끊김 자동 재연결")
         self.chk_min_tray = QCheckBox("창 닫기(X) 버튼 클릭 시 종료하지 않고 시스템 트레이에 상주")
         self.chk_disable_epsv = QCheckBox("외부망 FTP 접속 시 PASV 호환 모드 사용 (공유기 패시브 포트포워딩 환경 권장)")
+        self.chk_auto_update = QCheckBox("GitHub 새 릴리즈 자동 감지 및 자동 다운로드·설치 후 재실행")
 
         for chk in (
             self.chk_startup,
@@ -562,6 +644,7 @@ class MainWindow(QMainWindow):
             self.chk_auto_switch,
             self.chk_min_tray,
             self.chk_disable_epsv,
+            self.chk_auto_update,
         ):
             c2.addWidget(chk)
 
@@ -640,6 +723,10 @@ class MainWindow(QMainWindow):
         btn_smb1.clicked.connect(self._on_enable_smb1)
         grid.addWidget(btn_smb1, 1, 1)
 
+        btn_check_upd = QPushButton(f"⬆ 최신 릴리즈 업데이트 확인 (현재 v{APP_VERSION})")
+        btn_check_upd.clicked.connect(lambda: self._start_update_check(manual=True))
+        grid.addWidget(btn_check_upd, 2, 0, 1, 2)
+
         layout.addWidget(tools_card)
         return page
 
@@ -704,6 +791,7 @@ class MainWindow(QMainWindow):
         self.chk_auto_switch.setChecked(s.auto_switch_network)
         self.chk_min_tray.setChecked(s.minimize_to_tray)
         self.chk_disable_epsv.setChecked(s.ftp_disable_epsv_on_wan)
+        self.chk_auto_update.setChecked(s.auto_check_updates and s.auto_install_updates)
 
     def _collect_settings_from_form(self) -> NasSettings:
         s = self.settings
@@ -724,8 +812,10 @@ class MainWindow(QMainWindow):
         s.auto_connect_on_start = self.chk_auto_connect.isChecked()
         s.auto_switch_network = self.chk_auto_switch.isChecked()
         s.auto_reconnect = self.chk_auto_switch.isChecked()
-        s.minimize_to_tray = self.chk_min_tray.isChecked()
-        s.ftp_disable_epsv_on_wan = self.chk_disable_epsv.isChecked()
+        self.settings.minimize_to_tray = self.chk_min_tray.isChecked()
+        self.settings.ftp_disable_epsv_on_wan = self.chk_disable_epsv.isChecked()
+        self.settings.auto_check_updates = self.chk_auto_update.isChecked()
+        self.settings.auto_install_updates = self.chk_auto_update.isChecked()
         return s
 
     def _refresh_ui(self) -> None:
@@ -829,6 +919,99 @@ class MainWindow(QMainWindow):
 
     def _on_refresh_dir_caches(self) -> None:
         self._run_bg(self.manager.refresh_dir_caches)
+
+    # ------------------------------------------------------------------
+    # Auto-Update Flow (GitHub Releases)
+    # ------------------------------------------------------------------
+    def _start_update_check(self, manual: bool = False) -> None:
+        if self._update_check_worker and self._update_check_worker.isRunning():
+            return
+        if self._update_dl_worker and self._update_dl_worker.isRunning():
+            return
+        if manual:
+            self.manager.log("GitHub 최신 릴리즈 업데이트를 확인하고 있습니다...")
+        self._update_check_worker = _UpdateCheckWorker(manual=manual)
+        self._update_check_worker.finished.connect(self._on_update_check_done)
+        self._update_check_worker.start()
+
+    def _on_update_check_done(
+        self, has_update: bool, release: ReleaseInfo | None, msg: str, manual: bool
+    ) -> None:
+        self.manager.log(msg)
+        if not has_update or release is None:
+            if manual:
+                QMessageBox.information(self, "업데이트 확인", msg)
+            return
+
+        self._pending_release = release
+        size_mb = release.asset_size / (1024 * 1024) if release.asset_size else 0
+        size_txt = f" ({size_mb:.1f} MB)" if size_mb > 0 else ""
+        self.lbl_update_banner.setText(
+            f"🎉 새 버전 v{release.version} 출시!{size_txt} — 다운로드 후 자동 설치 및 재실행됩니다."
+        )
+        self.update_banner.setVisible(True)
+        self.tray.notify(
+            f"LG NAS Drive v{release.version} 업데이트 감지",
+            "새 릴리즈를 자동으로 다운로드하여 설치합니다."
+            if self.settings.auto_install_updates
+            else "앱을 열어 지금 바로 업데이트할 수 있습니다.",
+        )
+
+        if self.settings.auto_install_updates or manual:
+            self._on_start_update_download()
+
+    def _on_start_update_download(self) -> None:
+        if not self._pending_release:
+            return
+        if self._update_dl_worker and self._update_dl_worker.isRunning():
+            return
+        rel = self._pending_release
+        self.btn_install_update.setEnabled(False)
+        self.btn_install_update.setText("다운로드 중...")
+        self.update_progress.setValue(0)
+        self.update_progress.setVisible(True)
+        self.manager.log(f"v{rel.version} 설치 파일 다운로드 시작: {rel.asset_name}")
+
+        self._update_dl_worker = _UpdateDownloadWorker(rel)
+        self._update_dl_worker.progress.connect(self._on_update_dl_progress)
+        self._update_dl_worker.finished.connect(self._on_update_dl_finished)
+        self._update_dl_worker.start()
+
+    def _on_update_dl_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            pct = min(100, int(done * 100 / total))
+            self.update_progress.setValue(pct)
+            self.lbl_update_banner.setText(
+                f"⬇ v{self._pending_release.version} 다운로드 중... {pct}% "
+                f"({done / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB)"
+            )
+
+    def _on_update_dl_finished(self, ok: bool, installer_path: str, err_msg: str) -> None:
+        self.update_progress.setVisible(False)
+        self.btn_install_update.setEnabled(True)
+        self.btn_install_update.setText("⬇ 지금 업데이트 및 재실행")
+
+        if not ok:
+            self.manager.log(f"업데이트 다운로드 실패: {err_msg}")
+            self.lbl_update_banner.setText(f"⚠ 업데이트 다운로드 실패: {err_msg}")
+            return
+
+        from pathlib import Path
+
+        self.manager.log("업데이트 다운로드 완료 -> 연결된 드라이브를 안전하게 해제하고 설치를 시작합니다...")
+        self.lbl_update_banner.setText("⚙ 드라이브 안전 해제 후 업데이트를 설치하고 자동 재실행합니다...")
+        self.manager.shutdown()
+
+        launched, launch_msg = launch_silent_upgrade(Path(installer_path))
+        if not launched:
+            self.manager.log(launch_msg)
+            self.lbl_update_banner.setText(f"⚠ {launch_msg}")
+            self.manager.start_watchdog()
+            return
+
+        self._quitting = True
+        self.tray.hide()
+        QApplication.quit()
 
     def _on_toggle_drive(self, drive_id: str) -> None:
         st = self.manager.get_drive_state(drive_id)

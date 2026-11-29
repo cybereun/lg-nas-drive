@@ -78,6 +78,8 @@ class NasSettings:
     auto_reconnect: bool = True
     minimize_to_tray: bool = True
     show_notifications: bool = True
+    auto_check_updates: bool = True
+    auto_install_updates: bool = True
 
     drives: list[DriveMapping] = field(
         default_factory=lambda: [
