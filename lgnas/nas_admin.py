@@ -76,12 +76,29 @@ class VolumeInfo:
         return min(100.0, (self.used_bytes / self.total_bytes) * 100.0)
 
 
+def format_byte_size(num_bytes: int | float) -> str:
+    """Format raw byte counts into human-readable units (B / KB / MB / GB)."""
+    try:
+        val = float(num_bytes or 0)
+    except Exception:
+        return "0 B"
+    if val <= 0:
+        return "0 B"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{val:.2f} {unit}" if unit in ("GB", "TB") else (f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B")
+        val /= 1024.0
+    return f"{val:.2f} TB"
+
+
 @dataclass
 class OddStatus:
-    status: str = "NODISC"  # NODISC, OPEN, BUSY, ISCSI, BLANK, WRITABLE, NOTWRITABLE, etc.
+    status: str = "NODISC"  # NODISC, OPEN, BUSY, ISCSI, IDLE, BLANK, WRITABLE, NOTWRITABLE, etc.
     disc_name: str = ""
     capacity_str: str = ""
     free_str: str = ""
+    capacity_bytes: int = 0
+    free_bytes: int = 0
     writable: bool = False
     blank: bool = False
     mounted: bool = False
@@ -95,17 +112,42 @@ class OddStatus:
     def status_korean(self) -> str:
         code = (self.status or "NODISC").upper()
         if (self.iscsi_supported and self.iscsi_enabled) or code == "ISCSI":
-            return "iSCSI ODD 공유 모드 활성 (PC 시디롬 연결 가능)"
+            return "iSCSI ODD 공유 모드 활성 (PC 연결 가능)"
+        if code == "IDLE":
+            if self.blank:
+                return "빈 공 DVD/CD 인식됨 (굽기 가능)"
+            if self.writable:
+                return "기록 가능 DVD/CD 인식됨 (추가 기록 가능)"
+            return "읽기 전용 DVD/CD 인식됨"
         mapping = {
             "NODISC": "디스크 없음 (트레이 비어 있음)",
             "OPEN": "트레이 열림",
             "BUSY": "디스크 읽는 중 / 작업 중",
-            "BLANK": "빈 공디스크 (기록 가능)",
-            "WRITABLE": "기록 가능 디스크 삽입됨",
-            "NOTWRITABLE": "읽기 전용 디스크 삽입됨",
-            "OK": "디스크 인식됨",
+            "BLANK": "빈 공 DVD/CD 인식됨 (굽기 가능)",
+            "WRITABLE": "기록 가능 DVD/CD 삽입됨",
+            "NOTWRITABLE": "읽기 전용 DVD/CD 삽입됨",
+            "OK": "디스크 정상 인식됨",
         }
         return mapping.get(code, f"상태: {code}")
+
+
+@dataclass
+class NasBrowseEntry:
+    is_dir: bool
+    name: str
+    full_path: str
+    size_bytes: int = 0
+    mtime: float = 0.0
+
+
+@dataclass
+class BurnProgress:
+    progress: int = 0
+    cur_step: int = 1
+    total_step: int = 1
+    stage: str = ""
+    message: str = ""
+    done: bool = False
 
 
 @dataclass
@@ -264,11 +306,14 @@ class LgNasAdminClient:
 
             max_attempts = 2 if auto_relogin else 1
             for attempt in range(max_attempts):
-                payload = {"action": action}
+                payload: dict[str, Any] = {"action": action}
                 if params:
                     for k, v in params.items():
-                        payload[k] = str(v)
-                body = urllib.parse.urlencode(payload).encode("utf-8")
+                        if isinstance(v, (list, tuple)):
+                            payload[k] = [str(item) for item in v]
+                        else:
+                            payload[k] = str(v)
+                body = urllib.parse.urlencode(payload, doseq=True).encode("utf-8")
                 req = urllib.request.Request(
                     f"{self._base_url}/ajax/",
                     data=body,
@@ -561,13 +606,28 @@ class LgNasAdminClient:
             s = str(val or "").strip()
             return "" if s.upper() == "NO" else s
 
+        def _parse_bytes(val: Any) -> tuple[int, str]:
+            raw_s = _clean(val)
+            if not raw_s:
+                return 0, ""
+            try:
+                num = int(float(raw_s))
+                return max(0, num), format_byte_size(num) if num > 0 else ""
+            except Exception:
+                return 0, raw_s
+
+        cap_bytes, cap_str = _parse_bytes(data.get("discCapacity"))
+        free_bytes, free_str = _parse_bytes(data.get("freeSpace"))
+
         return (
             True,
             OddStatus(
                 status=str(data.get("status") or "NODISC"),
                 disc_name=_clean(data.get("discName")),
-                capacity_str=_clean(data.get("discCapacity")),
-                free_str=_clean(data.get("freeSpace")),
+                capacity_str=cap_str,
+                free_str=free_str,
+                capacity_bytes=cap_bytes,
+                free_bytes=free_bytes,
                 writable=str(data.get("writable") or "NO").upper() == "YES",
                 blank=str(data.get("blank") or "NO").upper() == "YES",
                 mounted=str(data.get("mounted") or "NO").upper() == "YES",
@@ -579,6 +639,154 @@ class LgNasAdminClient:
             ),
             "ok",
         )
+
+    def _parse_browse_rows(self, base_path: str, data: Any) -> list[NasBrowseEntry]:
+        clean_base = "/" + base_path.strip("/") if base_path and base_path.strip("/") else ""
+        entries: list[NasBrowseEntry] = []
+        if not isinstance(data, list):
+            return entries
+        for row in data:
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+            kind = str(row[0] or "").lower()
+            name = str(row[1] or "").strip()
+            if not name:
+                continue
+            is_dir = kind == "d"
+            size_val = 0
+            if len(row) >= 3 and row[2] not in ("", None):
+                try:
+                    size_val = int(float(row[2]))
+                except Exception:
+                    size_val = 0
+            mtime_val = 0.0
+            if len(row) >= 4 and row[3] not in ("", None):
+                try:
+                    mtime_val = float(row[3])
+                except Exception:
+                    mtime_val = 0.0
+            full_path = f"{clean_base}/{name}" if clean_base else f"/{name}"
+            entries.append(
+                NasBrowseEntry(
+                    is_dir=is_dir,
+                    name=name,
+                    full_path=full_path,
+                    size_bytes=size_val,
+                    mtime=mtime_val,
+                )
+            )
+        entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
+        return entries
+
+    def browse_nas_folder(self, path: str = "/") -> tuple[bool, list[NasBrowseEntry], str]:
+        norm = "/" + path.strip("/") if path and path.strip("/") else "/"
+        ok, data, msg = self.rpc(
+            "main.folder.browse",
+            {
+                "path": norm,
+                "writableOnly": "NO",
+                "sortType": "FILE_NAME",
+                "listMode": "ALL",
+            },
+            timeout=10.0,
+        )
+        if not ok:
+            return False, [], msg
+        return True, self._parse_browse_rows(norm, data), "ok"
+
+    def browse_disc_folder(self, path: str = "/") -> tuple[bool, list[NasBrowseEntry], str]:
+        norm = "/" + path.strip("/") if path and path.strip("/") else "/"
+        ok, data, msg = self.rpc(
+            "oddBurn.folder.browse",
+            {
+                "path": norm,
+                "writableOnly": "NO",
+                "sortType": "FILE_NAME",
+                "listMode": "ALL",
+            },
+            timeout=10.0,
+        )
+        if not ok:
+            return False, [], msg
+        return True, self._parse_browse_rows(norm, data), "ok"
+
+    def get_folder_size(self, folder_path: str) -> tuple[bool, int, str]:
+        ok, data, msg = self.rpc("main.folder.getFolderSize", {"folder": folder_path}, timeout=20.0)
+        if not ok or not isinstance(data, dict):
+            return False, 0, msg
+        try:
+            return True, int(float(data.get("fileSize", 0))), "ok"
+        except Exception:
+            return True, 0, "ok"
+
+    def burn_data_disc(self, disc_name: str, file_paths: list[str], verify: bool = False) -> tuple[bool, str]:
+        if not file_paths:
+            return False, "DVD에 구울 파일이나 폴더를 최소 1개 이상 선택해 주세요."
+        clean_name = (disc_name or "DVD_DATA").strip()
+        ok, _, msg = self.rpc(
+            "oddBurn.disc.burnData",
+            {
+                "discName": clean_name,
+                "fileList": file_paths,
+                "verify": "YES" if verify else "NO",
+                "encrypt": "NO",
+                "password": "",
+                "securityLevel": "",
+            },
+            timeout=15.0,
+        )
+        if ok:
+            return True, f"데이터 DVD 굽기 작업을 시작했습니다 ({clean_name})."
+        return False, f"데이터 DVD 굽기 시작 실패: {msg}"
+
+    def burn_iso_image(self, iso_path: str, verify: bool = False) -> tuple[bool, str]:
+        if not (iso_path or "").strip():
+            return False, "구울 ISO 이미지 파일을 선택해 주세요."
+        ok, _, msg = self.rpc(
+            "oddBurn.disc.burnImage",
+            {
+                "file": iso_path.strip(),
+                "verify": "YES" if verify else "NO",
+            },
+            timeout=15.0,
+        )
+        if ok:
+            return True, f"ISO 이미지 DVD 굽기 작업을 시작했습니다 ({Path(iso_path).name})."
+        return False, f"ISO 이미지 굽기 시작 실패: {msg}"
+
+    def format_disc(self) -> tuple[bool, str]:
+        ok, _, msg = self.rpc("oddBurn.disc.format", timeout=60.0)
+        if ok:
+            return True, "RW 디스크 초기화를 완료했습니다."
+        return False, f"디스크 초기화 실패: {msg}"
+
+    def get_burn_progress(self, mode: str = "DATA") -> tuple[bool, BurnProgress | None, str]:
+        ok, data, msg = self.rpc("oddBurn.progress.get", {"mode": mode}, timeout=6.0, auto_relogin=False)
+        if not ok or not isinstance(data, dict):
+            return False, None, msg
+        try:
+            pct = int(float(data.get("progress", -1)))
+        except Exception:
+            pct = -1
+        steps_raw = str(data.get("steps") or "1/1")
+        cur_step, total_step = 1, 1
+        if "/" in steps_raw:
+            parts = steps_raw.split("/", 1)
+            try:
+                cur_step = int(parts[0])
+                total_step = int(parts[1])
+            except Exception:
+                pass
+        stage = str(data.get("stage") or "")
+        message = str(data.get("message") or "")
+        done = pct >= 100 and cur_step >= total_step
+        return True, BurnProgress(pct, cur_step, total_step, stage, message, done), "ok"
+
+    def cancel_burn(self) -> tuple[bool, str]:
+        ok, _, msg = self.rpc("oddBurn.disc.cancelBurn", timeout=10.0)
+        if ok:
+            return True, "DVD 굽기 작업 취소 명령을 전송했습니다."
+        return False, f"굽기 취소 실패: {msg}"
 
     def set_iscsi_odd(self, enabled: bool) -> tuple[bool, str]:
         self._ensure_capabilities()

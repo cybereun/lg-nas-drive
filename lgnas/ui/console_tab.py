@@ -35,6 +35,7 @@ from ..nas_admin import (
     open_windows_iscsi_ui,
 )
 from .charts import RealTimeAreaChart, VolumeUsageBar
+from .dvd_dialog import DvdBurnerDialog
 
 
 class _FullSnapshotWorker(QThread):
@@ -252,11 +253,11 @@ class NasConsoleTab(QWidget):
         odd_v.setSpacing(10)
 
         odd_head = QHBoxLayout()
-        odd_t = QLabel("💿 내장 ODD (CD / DVD / Blu-ray 드라이브) 제어")
+        odd_t = QLabel("💿 내장 DVD 드라이브 (ODD) 제어")
         odd_t.setObjectName("SectionTitle")
         odd_head.addWidget(odd_t)
         odd_head.addStretch()
-        self.lbl_iscsi_pill = QLabel("iSCSI ODD: OFF")
+        self.lbl_iscsi_pill = QLabel("ODD 상태 확인 중")
         self.lbl_iscsi_pill.setStyleSheet(
             "background-color: #F1F5F9; color: #475569; padding: 3px 10px; "
             "border-radius: 10px; font-size: 11px; font-weight: 700;"
@@ -269,8 +270,8 @@ class NasConsoleTab(QWidget):
         odd_v.addWidget(self.lbl_odd_status)
 
         self.lbl_odd_detail = QLabel(
-            "팁: [iSCSI ODD 켜기] 후 [내 PC 시디롬으로 연결]을 누르면 LG NAS의 물리 CD/DVD/BD 드라이브가 "
-            "윈도우 탐색기(내 PC)에 실제 로컬 시디롬처럼 바로 인식되어 읽기·재생·굽기가 가능합니다!"
+            "팁: 구식 LG 웹 화면을 열지 않고도 [모던 DVD 굽기 · 관리 도구]에서 NAS 파일·ISO를 바로 굽고 "
+            "실시간 진행률과 디스크 상태를 확인할 수 있습니다."
         )
         self.lbl_odd_detail.setObjectName("MutedText")
         self.lbl_odd_detail.setWordWrap(True)
@@ -278,6 +279,11 @@ class NasConsoleTab(QWidget):
 
         odd_btns = QHBoxLayout()
         odd_btns.setSpacing(8)
+        self.btn_dvd_studio = QPushButton("💿 모던 DVD 굽기 · 관리 도구")
+        self.btn_dvd_studio.setObjectName("PrimaryBtn")
+        self.btn_dvd_studio.clicked.connect(self._on_open_dvd_studio)
+        odd_btns.addWidget(self.btn_dvd_studio)
+
         self.btn_odd_refresh = QPushButton("🔄 디스크 다시 읽기")
         self.btn_odd_refresh.clicked.connect(lambda: self.refresh_all(refresh_odd=True))
         odd_btns.addWidget(self.btn_odd_refresh)
@@ -286,7 +292,7 @@ class NasConsoleTab(QWidget):
         self.btn_iscsi_toggle.clicked.connect(self._on_toggle_iscsi)
         odd_btns.addWidget(self.btn_iscsi_toggle)
 
-        self.btn_win_iscsi = QPushButton("💿 내 PC 시디롬으로 연결")
+        self.btn_win_iscsi = QPushButton("💿 내 PC DVD로 연결")
         self.btn_win_iscsi.setObjectName("SuccessBtn")
         self.btn_win_iscsi.clicked.connect(self._on_connect_win_iscsi)
         odd_btns.addWidget(self.btn_win_iscsi)
@@ -295,12 +301,12 @@ class NasConsoleTab(QWidget):
         self.btn_iscsi_ui.clicked.connect(open_windows_iscsi_ui)
         odd_btns.addWidget(self.btn_iscsi_ui)
 
-        self.btn_cd_backup_folder = QPushButton("📂 CD 백업·이미지 폴더")
+        self.btn_cd_backup_folder = QPushButton("📂 DVD 백업·이미지 폴더")
         self.btn_cd_backup_folder.setObjectName("SuccessBtn")
         self.btn_cd_backup_folder.clicked.connect(self._on_open_cd_backup_folder)
         odd_btns.addWidget(self.btn_cd_backup_folder)
 
-        self.btn_odd_web = QPushButton("🔥 DVD/BD 기록·굽기 웹 열기")
+        self.btn_odd_web = QPushButton("🌐 구형 웹 열기")
         self.btn_odd_web.clicked.connect(self._on_open_odd_web)
         odd_btns.addWidget(self.btn_odd_web)
         odd_v.addLayout(odd_btns)
@@ -560,11 +566,12 @@ class NasConsoleTab(QWidget):
         self.chart_net.push_value(net_kbps, f"LAN1: {sample.lan1_kbps:.0f} KB/s")
 
     def _render_odd(self, odd: OddStatus) -> None:
-        self.lbl_odd_status.setText(f"디스크 상태: {odd.status_korean}")
+        cap = f" · 전체 {odd.capacity_str}" if odd.capacity_str else ""
+        free = f" (여유 {odd.free_str})" if odd.free_str else ""
         if odd.disc_name:
-            cap = f" · 용량 {odd.capacity_str}" if odd.capacity_str else ""
-            free = f" (여유 {odd.free_str})" if odd.free_str else ""
             self.lbl_odd_status.setText(f"디스크: {odd.disc_name}{cap}{free} — {odd.status_korean}")
+        else:
+            self.lbl_odd_status.setText(f"디스크 상태: {odd.status_korean}{cap}{free}")
 
         self.btn_iscsi_toggle.setVisible(odd.iscsi_supported)
         self.btn_win_iscsi.setVisible(odd.iscsi_supported)
@@ -572,17 +579,14 @@ class NasConsoleTab(QWidget):
         self.btn_cd_backup_folder.setVisible(True)
 
         if not odd.iscsi_supported:
-            self.lbl_iscsi_pill.setText("ODD 굽기·읽기 지원 (NC5: iSCSI 미지원)")
+            self.lbl_iscsi_pill.setText("내장 DVD 굽기·관리 지원 (NC5)")
             self.lbl_iscsi_pill.setStyleSheet(
-                "background-color: #FEF3C7; color: #92400E; padding: 3px 10px; "
+                "background-color: #D1FAE5; color: #065F46; padding: 3px 10px; "
                 "border-radius: 10px; font-size: 11px; font-weight: 700;"
             )
             self.lbl_odd_detail.setText(
-                "안내: 현재 LG NAS 모델(NC5) 펌웨어는 Windows 시디롬 가상화(iSCSI ODD)를 지원하지 않습니다. "
-                "대신 NAS 본체 ODD의 디스크 인식 확인, [DVD/BD 기록·굽기 웹 열기], "
-                "[CD 백업·이미지 폴더](/volume1/service/backup)를 활용할 수 있습니다.\n"
-                "※ 디스크를 넣었는데도 '디스크 없음(NODISC)'으로 표시된다면 트레이를 뺐다 다시 넣거나 "
-                "(음악 CD·손상 디스크 또는 노후 ODD 픽업 미인식 여부) 확인해 주세요."
+                "구식 2011년 LG 웹 화면을 열지 않고도 [모던 DVD 굽기 · 관리 도구]에서 NAS 파일 선택 → 데이터 DVD / ISO 이미지 굽기, "
+                "RW 디스크 초기화, 실시간 굽기 진행률 확인까지 앱 안에서 바로 처리할 수 있습니다."
             )
             return
 
@@ -700,6 +704,27 @@ class NasConsoleTab(QWidget):
             return
 
         self._run_action(lambda: connect_windows_iscsi_odd(self.settings.lan_host), need_reload=False)
+
+    def _on_open_dvd_studio(self) -> None:
+        if not self.settings.username:
+            QMessageBox.information(
+                self,
+                "계정 정보 필요",
+                "먼저 [연결 및 계정 설정] 탭에서 LG NAS 아이디와 비밀번호를 저장해 주세요.",
+            )
+            return
+        was_live = self._poll_timer.isActive()
+        self._poll_timer.stop()
+        dlg = DvdBurnerDialog(
+            client=self.client,
+            initial_odd=self._odd,
+            on_log=self._on_log,
+            parent=self,
+        )
+        dlg.exec()
+        self.refresh_all()
+        if was_live and self._is_tab_active and self.btn_live_toggle.isChecked():
+            self._poll_timer.start()
 
     def _on_open_cd_backup_folder(self) -> None:
         root = self._get_mounted_root() if callable(self._get_mounted_root) else ""
