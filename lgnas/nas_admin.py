@@ -241,14 +241,29 @@ class LgNasAdminClient:
                 self._logged_in = False
                 return False, f"NAS 관리자 서버({base}) 연결 실패: {exc}"
 
-    def rpc(self, action: str, params: dict[str, Any] | None = None, timeout: float = 8.0) -> tuple[bool, Any, str]:
-        """Execute an LG NAS /ajax/ JSON-RPC action with auto-relogin on session expiry."""
-        with self._lock:
-            ok, msg = self.ensure_login()
-            if not ok:
-                return False, None, msg
+    def rpc(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 8.0,
+        auto_relogin: bool = True,
+    ) -> tuple[bool, Any, str]:
+        """Execute an LG NAS /ajax/ JSON-RPC action.
 
-            for attempt in range(2):
+        When auto_relogin=False (used by live background polling), detecting an expired/redirected
+        session immediately yields instead of forcing a re-login that would kick out a user's
+        active browser session on the single-session LG NAS admin server.
+        """
+        with self._lock:
+            if not self._logged_in or not self._base_url:
+                if not auto_relogin:
+                    return False, None, "SESSION_YIELDED"
+                ok, msg = self.ensure_login()
+                if not ok:
+                    return False, None, msg
+
+            max_attempts = 2 if auto_relogin else 1
+            for attempt in range(max_attempts):
                 payload = {"action": action}
                 if params:
                     for k, v in params.items():
@@ -274,21 +289,35 @@ class LgNasAdminClient:
                         return True, parsed.get("data"), "ok"
                     err_data = parsed.get("data") or {}
                     err_msg = err_data.get("errorMsg") if isinstance(err_data, dict) else str(err_data)
-                    # Session expired -> re-login once
-                    if attempt == 0 and (err_data.get("redirect") if isinstance(err_data, dict) else False):
-                        re_ok, re_msg = self.ensure_login(force=True)
-                        if re_ok:
-                            continue
-                        return False, None, re_msg
+                    is_redirect = bool(err_data.get("redirect")) if isinstance(err_data, dict) else False
+                    is_session_err = is_redirect or ("session" in (err_msg or "").lower()) or ("login" in (err_msg or "").lower())
+                    if is_session_err:
+                        self._logged_in = False
+                        if not auto_relogin:
+                            return False, None, "SESSION_YIELDED"
+                        if attempt == 0:
+                            re_ok, re_msg = self.ensure_login(force=True)
+                            if re_ok:
+                                continue
+                            return False, None, re_msg
                     return False, parsed.get("data"), err_msg or "요청 실패"
                 except Exception as exc:
-                    if attempt == 0:
+                    if auto_relogin and attempt == 0:
                         re_ok, _ = self.ensure_login(force=True)
                         if re_ok:
                             continue
                     return False, None, str(exc)
 
             return False, None, "세션 갱신 실패"
+
+    @property
+    def is_logged_in(self) -> bool:
+        return self._logged_in
+
+    def yield_session(self) -> None:
+        """Stop using the current session so the user's web browser keeps exclusive admin login."""
+        with self._lock:
+            self._logged_in = False
 
     def get_base_url(self) -> str:
         return self._base_url or self._resolve_base_url()
@@ -327,8 +356,8 @@ class LgNasAdminClient:
             "ok",
         )
 
-    def get_resource_sample(self) -> tuple[bool, ResourceSample | None, str]:
-        ok, data, msg = self.rpc("envSet.report.getResourceInfo", timeout=5.0)
+    def get_resource_sample(self, auto_relogin: bool = False) -> tuple[bool, ResourceSample | None, str]:
+        ok, data, msg = self.rpc("envSet.report.getResourceInfo", timeout=5.0, auto_relogin=auto_relogin)
         if not ok or not isinstance(data, dict):
             return False, None, msg
 

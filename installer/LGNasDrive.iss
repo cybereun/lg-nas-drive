@@ -2,7 +2,7 @@
 ; Automatically installs WinFsp driver (if missing) + LGNasDrive.exe + bundled rclone.exe
 
 #define MyAppName "LG NAS Drive (NC5)"
-#define MyAppVersion "1.1.2"
+#define MyAppVersion "1.1.3"
 #define MyAppPublisher "Lebi (cybereun)"
 #define MyAppURL "https://github.com/cybereun/lg-nas-drive"
 #define MyAppExeName "LGNasDrive.exe"

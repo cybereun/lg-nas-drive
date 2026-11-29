@@ -1401,8 +1401,10 @@ class MainWindow(QMainWindow):
             self.diag_table.setItem(row, 3, QTableWidgetItem(item.detail))
 
     def _on_open_admin_web(self) -> None:
+        if hasattr(self, "console_tab"):
+            self.console_tab.pause_live_for_web()
         url = get_admin_web_url(self.settings)
-        self.manager.log(f"LG NAS 관리자 웹 열기: {url}")
+        self.manager.log(f"LG NAS 관리자 웹 열기 (콘솔 세션 양보): {url}")
         webbrowser.open(url)
 
     def _on_send_wol(self) -> None:
@@ -1466,6 +1468,16 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        if hasattr(self, "console_tab"):
+            self.console_tab.set_tab_active(False)
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if hasattr(self, "console_tab") and hasattr(self, "tabs"):
+            self.console_tab.set_tab_active(self.tabs.currentWidget() is self.console_tab)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._quitting and self.settings.minimize_to_tray:

@@ -56,7 +56,7 @@ class _FullSnapshotWorker(QThread):
         if ok_sys:
             payload["sys"] = sys_info
 
-        ok_res, res_sample, _ = self.client.get_resource_sample()
+        ok_res, res_sample, _ = self.client.get_resource_sample(auto_relogin=True)
         if ok_res:
             payload["res"] = res_sample
 
@@ -79,15 +79,15 @@ class _FullSnapshotWorker(QThread):
 
 
 class _ResourcePollWorker(QThread):
-    finished = Signal(bool, object)
+    finished = Signal(bool, object, str)
 
     def __init__(self, client: LgNasAdminClient) -> None:
         super().__init__()
         self.client = client
 
     def run(self) -> None:
-        ok, sample, _ = self.client.get_resource_sample()
-        self.finished.emit(ok, sample)
+        ok, sample, msg = self.client.get_resource_sample(auto_relogin=False)
+        self.finished.emit(ok, sample, msg)
 
 
 class _ActionWorker(QThread):
@@ -301,9 +301,7 @@ class NasConsoleTab(QWidget):
         odd_btns.addWidget(self.btn_cd_backup_folder)
 
         self.btn_odd_web = QPushButton("🔥 DVD/BD 기록·굽기 웹 열기")
-        self.btn_odd_web.clicked.connect(
-            lambda: webbrowser.open(f"{self.client.get_base_url()}/record/data_record.html")
-        )
+        self.btn_odd_web.clicked.connect(self._on_open_odd_web)
         odd_btns.addWidget(self.btn_odd_web)
         odd_v.addLayout(odd_btns)
         layout.addWidget(odd_card)
@@ -432,9 +430,31 @@ class NasConsoleTab(QWidget):
     def _on_live_toggled(self, checked: bool) -> None:
         self.btn_live_toggle.setText("📈 실시간 그래프 ON" if checked else "⏸ 실시간 그래프 일시정지")
         if checked and self._is_tab_active:
+            if not self.client.is_logged_in and self.settings.username:
+                self.refresh_all()
             self._poll_timer.start()
         else:
             self._poll_timer.stop()
+
+    def pause_live_for_web(self, reason: str | None = None) -> None:
+        """Yield LG NAS single-admin session so the user's web browser is never logged out."""
+        self._poll_timer.stop()
+        self.client.yield_session()
+        if self.btn_live_toggle.isChecked():
+            self.btn_live_toggle.blockSignals(True)
+            self.btn_live_toggle.setChecked(False)
+            self.btn_live_toggle.setText("⏸ 실시간 그래프 일시정지")
+            self.btn_live_toggle.blockSignals(False)
+        badge_txt = reason or "⏸ 관리자 웹 사용 중 · 세션 양보 (복귀 시 [전체 새로고침] 클릭)"
+        self.lbl_conn_badge.setText(badge_txt)
+        self.lbl_conn_badge.setStyleSheet(
+            "background-color: #FEF3C7; color: #92400E; padding: 3px 10px; "
+            "border-radius: 10px; font-size: 11px; font-weight: 700;"
+        )
+
+    def _on_open_odd_web(self) -> None:
+        self.pause_live_for_web("⏸ DVD/BD 기록 웹 사용 중 · 세션 양보 (복귀 시 [전체 새로고침] 클릭)")
+        webbrowser.open(f"{self.client.get_base_url()}/record/data_record.html")
 
     def refresh_all(self, refresh_odd: bool = False) -> None:
         if self._snapshot_worker and self._snapshot_worker.isRunning():
@@ -513,7 +533,7 @@ class NasConsoleTab(QWidget):
                 )
 
     def _poll_resources(self) -> None:
-        if not self._is_tab_active or not self._has_loaded_once:
+        if not self._is_tab_active or not self._has_loaded_once or not self.client.is_logged_in:
             return
         if self._poll_worker and self._poll_worker.isRunning():
             return
@@ -521,9 +541,17 @@ class NasConsoleTab(QWidget):
         self._poll_worker.finished.connect(self._on_poll_done)
         self._poll_worker.start()
 
-    def _on_poll_done(self, ok: bool, sample: ResourceSample | None) -> None:
+    def _on_poll_done(self, ok: bool, sample: ResourceSample | None, msg: str) -> None:
         if ok and sample is not None:
             self._apply_resource_sample(sample)
+        elif not ok and msg == "SESSION_YIELDED":
+            self.pause_live_for_web(
+                "⏸ 브라우저 관리자 웹 접속 감지 · 세션 양보됨 (복귀 시 [전체 새로고침])"
+            )
+            self._on_log(
+                "[NAS 콘솔] 브라우저에서 LG NAS 관리자 웹 로그인이 감지되어 실시간 폴링을 일시정지했습니다. "
+                "(LG NAS 단일 세션 충돌 방지)"
+            )
 
     def _apply_resource_sample(self, sample: ResourceSample) -> None:
         self.chart_cpu.push_value(sample.cpu_pct)
