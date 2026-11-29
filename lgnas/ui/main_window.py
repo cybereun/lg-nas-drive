@@ -612,8 +612,8 @@ class MainWindow(QMainWindow):
         form2.addRow("네트워크 선택 방식", self.in_prefer_mode)
 
         self.in_vfs_mode = QComboBox()
-        self.in_vfs_mode.addItem("writes (추천 · 탐색기 프리징 방지 · 구형 HDD 보호)", "writes")
-        self.in_vfs_mode.addItem("full (읽기/쓰기 전체 캐시 · 대용량 반복 재생용)", "full")
+        self.in_vfs_mode.addItem("full (추천 · 동영상 즉시 재생 & 사진 미리보기 고속화)", "full")
+        self.in_vfs_mode.addItem("writes (쓰기 전용 캐시 · 최소 디스크 사용)", "writes")
         form2.addRow("VFS 캐시 모드", self.in_vfs_mode)
 
         perf_row = QHBoxLayout()
@@ -621,12 +621,13 @@ class MainWindow(QMainWindow):
         self.in_cache_gb.setRange(1, 50)
         self.in_cache_gb.setSuffix(" GB")
         self.in_ftp_conc = QSpinBox()
-        self.in_ftp_conc.setRange(3, 8)
+        self.in_ftp_conc.setRange(0, 16)
+        self.in_ftp_conc.setSpecialValueText("무제한 (권장)")
         self.in_ftp_conc.setSuffix(" 세션")
         perf_row.addWidget(QLabel("최대 임시 캐시:"))
         perf_row.addWidget(self.in_cache_gb)
         perf_row.addSpacing(12)
-        perf_row.addWidget(QLabel("FTP 동시 연결 (최소 3):"))
+        perf_row.addWidget(QLabel("FTP 동시 연결:"))
         perf_row.addWidget(self.in_ftp_conc)
         perf_row.addStretch()
         form2.addRow("VFS 성능 튜닝", perf_row)
@@ -821,12 +822,12 @@ class MainWindow(QMainWindow):
                 break
 
         for idx in range(self.in_vfs_mode.count()):
-            if self.in_vfs_mode.itemData(idx) == (s.vfs_cache_mode or "writes"):
+            if self.in_vfs_mode.itemData(idx) == (s.vfs_cache_mode or "full"):
                 self.in_vfs_mode.setCurrentIndex(idx)
                 break
 
         self.in_cache_gb.setValue(int(s.vfs_cache_max_size_gb))
-        self.in_ftp_conc.setValue(max(3, int(s.ftp_concurrency)))
+        self.in_ftp_conc.setValue(max(0, int(s.ftp_concurrency)))
         self.chk_startup.setChecked(is_autostart_enabled() or s.start_with_windows)
         self.chk_auto_connect.setChecked(s.auto_connect_on_start)
         self.chk_auto_switch.setChecked(s.auto_switch_network)
@@ -845,10 +846,10 @@ class MainWindow(QMainWindow):
         s.username = self.in_username.text().strip()
         s.set_password(self.in_password.text())
         s.prefer_mode = str(self.in_prefer_mode.currentData() or "auto")
-        s.vfs_cache_mode = str(self.in_vfs_mode.currentData() or "writes")
+        s.vfs_cache_mode = str(self.in_vfs_mode.currentData() or "full")
         s.vfs_cache_max_size_gb = self.in_cache_gb.value()
-        s.ftp_concurrency = max(3, self.in_ftp_conc.value())
-        s.config_version = 2
+        s.ftp_concurrency = max(0, self.in_ftp_conc.value())
+        s.config_version = 3
         s.start_with_windows = self.chk_startup.isChecked()
         s.auto_connect_on_start = self.chk_auto_connect.isChecked()
         s.auto_switch_network = self.chk_auto_switch.isChecked()

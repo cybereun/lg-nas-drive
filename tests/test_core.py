@@ -81,7 +81,7 @@ def test_rclone_env_ftp_and_sftp() -> None:
     assert "N:" in args
     assert "lgnas:" in args
     assert "--vfs-cache-mode" in args
-    assert "writes" in args
+    assert "full" in args
     assert "--network-mode" in args
     assert "--no-checksum" in args
     assert env["RCLONE_CONFIG"] == "NUL"
@@ -89,7 +89,7 @@ def test_rclone_env_ftp_and_sftp() -> None:
     assert env["RCLONE_CONFIG_LGNAS_EXPLICIT_TLS"] == "false"
     assert env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] == "true"
     assert env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] == "30s"
-    assert int(env["RCLONE_CONFIG_LGNAS_CONCURRENCY"]) >= 3
+    assert env["RCLONE_CONFIG_LGNAS_CONCURRENCY"] == "0"
 
     sftp_map = DriveMapping(drive_letter="Z", remote_path="/service", volume_name="Service", protocol=PROTOCOL_SFTP)
     lan_route = RouteResult(mode="lan", host="192.168.0.100", port=2020)
@@ -125,9 +125,9 @@ def test_legacy_v1_config_migration() -> None:
         ],
     }
     migrated = NasSettings.from_dict(legacy_raw)
-    assert migrated.config_version == 2
-    assert migrated.vfs_cache_mode == "writes"
-    assert migrated.ftp_concurrency == 4
+    assert migrated.config_version == 3
+    assert migrated.vfs_cache_mode == "full"
+    assert migrated.ftp_concurrency == 0
     assert migrated.drives[0].network_mode is True
 
 

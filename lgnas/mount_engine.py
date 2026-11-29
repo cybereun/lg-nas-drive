@@ -175,9 +175,8 @@ def build_rclone_env_and_args(
         env["RCLONE_CONFIG_LGNAS_SHA1SUM_COMMAND"] = "none"
         env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] = "30s"
     else:
-        # Default: FTP tuned for legacy spinning 3.5" HDD NAS (ProFTPD)
-        # Keep concurrency >= 3 so directory browsing never deadlocks behind a file read
-        safe_concurrency = max(3, min(8, int(settings.ftp_concurrency or 4)))
+        # Default: FTP with concurrency=0 (unlimited) to prevent rclone's FTP semaphore deadlock
+        safe_concurrency = max(0, min(16, int(settings.ftp_concurrency or 0)))
         env["RCLONE_CONFIG_LGNAS_TYPE"] = "ftp"
         env["RCLONE_CONFIG_LGNAS_HOST"] = route.host
         env["RCLONE_CONFIG_LGNAS_PORT"] = str(route.port or settings.ftp_port or DEFAULT_FTP_PORT)
@@ -186,15 +185,15 @@ def build_rclone_env_and_args(
         env["RCLONE_CONFIG_LGNAS_EXPLICIT_TLS"] = "false"
         env["RCLONE_CONFIG_LGNAS_CONCURRENCY"] = str(safe_concurrency)
         env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] = "30s"
-        env["RCLONE_CONFIG_LGNAS_CLOSE_TIMEOUT"] = "5s"
-        env["RCLONE_CONFIG_LGNAS_SHUT_TIMEOUT"] = "5s"
+        env["RCLONE_CONFIG_LGNAS_CLOSE_TIMEOUT"] = "3s"
+        env["RCLONE_CONFIG_LGNAS_SHUT_TIMEOUT"] = "3s"
         env["RCLONE_CONFIG_LGNAS_NO_CHECK_UPLOAD"] = "true"
         if route.mode == "wan" and settings.ftp_disable_epsv_on_wan:
             env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] = "true"
 
-    cache_mode = (settings.vfs_cache_mode or "writes").lower()
+    cache_mode = (settings.vfs_cache_mode or "full").lower()
     if cache_mode not in ("writes", "full", "minimal"):
-        cache_mode = "writes"
+        cache_mode = "full"
 
     args = [
         str(rclone_exe),
@@ -206,17 +205,19 @@ def build_rclone_env_and_args(
         "--vfs-cache-mode",
         cache_mode,
         "--vfs-cache-max-age",
-        f"{max(5, int(settings.vfs_cache_max_age_min or 60))}m",
+        f"{max(5, int(settings.vfs_cache_max_age_min or 30))}m",
         "--vfs-cache-max-size",
         f"{max(1, int(settings.vfs_cache_max_size_gb or 2))}G",
         "--vfs-write-back",
-        "3s",
-        "--buffer-size",
-        "1M",
+        "5s",
+        "--vfs-cache-poll-interval",
+        "1m",
+        "--transfers",
+        "2",
         "--vfs-read-chunk-size",
-        "1M",
+        "2M",
         "--vfs-read-chunk-size-limit",
-        "8M",
+        "16M",
         "--vfs-read-chunk-streams",
         "0",
         "--vfs-fast-fingerprint",
@@ -230,11 +231,11 @@ def build_rclone_env_and_args(
         "--contimeout",
         "5s",
         "--timeout",
-        "12s",
+        "15s",
         "--retries",
-        "1",
-        "--low-level-retries",
         "2",
+        "--low-level-retries",
+        "3",
         "--cache-dir",
         str(cache_dir),
         "--volname",
@@ -561,9 +562,9 @@ class MountManager:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=2.5):
+                with urllib.request.urlopen(req, timeout=3.0):
                     pass
-                proc.wait(timeout=4.0)
+                proc.wait(timeout=8.0)
                 return
             except Exception:
                 pass

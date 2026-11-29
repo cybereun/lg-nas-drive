@@ -62,14 +62,14 @@ class NasSettings:
     password_encrypted: str = ""
 
     # Connection behavior
-    config_version: int = 2
+    config_version: int = 3
     auto_switch_network: bool = True
     prefer_mode: str = "auto"  # "auto", "lan", "wan"
     ftp_disable_epsv_on_wan: bool = True
-    ftp_concurrency: int = 4
-    vfs_cache_mode: str = "writes"  # "writes" (recommended for HDD NAS) or "full"
+    ftp_concurrency: int = 0  # 0 = unlimited (required by rclone FTP mount to avoid deadlocks)
+    vfs_cache_mode: str = "full"  # "full" (instant MP4 seek & PNG preview with 2M sparse chunks) or "writes"
     vfs_cache_max_size_gb: int = 2
-    vfs_cache_max_age_min: int = 60
+    vfs_cache_max_age_min: int = 30
 
     # App behavior
     start_with_windows: bool = True
@@ -118,17 +118,17 @@ class NasSettings:
 
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()} - {"drives"}
         filtered_root = {k: v for k, v in raw.items() if k in valid_fields}
-        is_legacy_v1 = int(raw.get("config_version", 1)) < 2
+        prev_ver = int(raw.get("config_version", 1))
         settings = cls(**filtered_root)
         if drives:
             settings.drives = drives
 
-        # Auto-migrate v1.0.0 settings that caused Explorer/GPU thumbnail hangs on spinning HDD NAS
-        if is_legacy_v1:
-            settings.config_version = 2
-            settings.vfs_cache_mode = "writes"
-            if int(settings.ftp_concurrency or 0) < 4:
-                settings.ftp_concurrency = 4
+        # Auto-migrate v1/v2 settings to v3 deadlock-free + instant MP4 playback profile
+        if prev_ver < 3:
+            settings.config_version = 3
+            settings.ftp_concurrency = 0
+            settings.vfs_cache_mode = "full"
+            settings.vfs_cache_max_age_min = 30
             for drv in settings.drives:
                 if drv.protocol in (PROTOCOL_FTP, "sftp"):
                     drv.network_mode = True
