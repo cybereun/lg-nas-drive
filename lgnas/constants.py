@@ -6,7 +6,7 @@ import os
 APP_NAME = "LG NAS Drive"
 APP_DISPLAY_NAME = "LG NAS Drive (NC5)"
 APP_ID = "LGNasDrive"
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 SINGLE_INSTANCE_KEY = "LGNasDrive_NC5_SingleInstance_v1"
 
 # Default LG NAS NC5 (N2R5DD2) generic presets

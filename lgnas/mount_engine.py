@@ -601,6 +601,9 @@ class MountManager:
             except Exception:
                 pass
         else:
+            from .updater import navigate_explorer_away_from_drives
+
+            navigate_explorer_away_from_drives([letter])
             self._terminate_rclone_process(proc, rc_port)
 
         with self._lock:

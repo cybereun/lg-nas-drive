@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 import urllib.request
@@ -192,25 +193,84 @@ def download_installer(
     return target
 
 
-def launch_silent_upgrade(installer_path: Path) -> tuple[bool, str]:
-    """Launch downloaded Inno Setup installer silently with auto-relaunch flag.
+def navigate_explorer_away_from_drives(drive_letters: list[str]) -> None:
+    """Gracefully navigate any Explorer windows viewing mounted drives back to 'This PC'.
 
-    Uses ShellExecuteW('runas') so Windows UAC prompts cleanly when needed.
+    Prevents Windows Explorer from showing the red 'W:\\ is unavailable' popup
+    when drives are unmounted during disconnect or auto-update.
+    """
+    clean_letters = [l.strip().upper().rstrip(":") for l in drive_letters if l and l.strip()]
+    if not clean_letters:
+        return
+    pattern = "|".join(f"^file:///{l}:" for l in clean_letters)
+    ps_script = (
+        "$sh = New-Object -ComObject Shell.Application; "
+        f"foreach ($w in @($sh.Windows())) {{ "
+        f"try {{ if ($w.LocationURL -match '{pattern}') {{ $w.Navigate('shell:MyComputerFolder') }} }} catch {{}} }}"
+    )
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            capture_output=True,
+            timeout=3.5,
+            creationflags=creationflags,
+        )
+    except Exception:
+        pass
+
+
+def launch_silent_upgrade(installer_path: Path, wait_pid: int | None = None) -> tuple[bool, str]:
+    """Launch a detached helper that waits for LGNasDrive.exe to exit fully, then runs Setup.exe.
+
+    Eliminates Inno Setup RestartManager 'file in use' errors during auto-upgrade.
     """
     if not installer_path.is_file():
         return False, "다운로드된 설치 파일을 찾을 수 없습니다."
 
+    _UPDATE_DIR.mkdir(parents=True, exist_ok=True)
     log_path = _UPDATE_DIR / "install.log"
-    params = f'/SILENT /CLOSEAPPLICATIONS /NORESTART /RELAUNCH=1 /LOG="{log_path}"'
-    # ShellExecuteW returns > 32 on success
-    ret = ctypes.windll.shell32.ShellExecuteW(
-        None,
-        "runas",
-        str(installer_path),
-        params,
-        str(installer_path.parent),
-        1,
+    helper_ps1 = _UPDATE_DIR / "run_upgrade.ps1"
+    pid_val = int(wait_pid or os.getpid())
+
+    inst_escaped = str(installer_path).replace("'", "''")
+    log_escaped = str(log_path).replace("'", "''")
+    args_str = f'/SILENT /NORESTART /RELAUNCH=1 /LOG="{log_escaped}"'
+    args_escaped = args_str.replace("'", "''")
+
+    script_body = (
+        f"$targetPid = {pid_val}\n"
+        "$deadline = (Get-Date).AddSeconds(8)\n"
+        "while ((Get-Date) -lt $deadline) {\n"
+        "  $alive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue\n"
+        "  if (-not $alive) { break }\n"
+        "  Start-Sleep -Milliseconds 150\n"
+        "}\n"
+        "Start-Sleep -Milliseconds 350\n"
+        f"Start-Process -FilePath '{inst_escaped}' -ArgumentList '{args_escaped}' -Verb RunAs\n"
     )
-    if ret <= 32:
-        return False, f"업데이트 설치 실행이 취소되었거나 실패했습니다 (코드: {ret})."
-    return True, "업데이트 설치를 시작합니다."
+    helper_ps1.write_text(script_body, encoding="utf-8")
+
+    creationflags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    )
+    try:
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(helper_ps1),
+            ],
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        return True, "업데이트 설치를 시작합니다."
+    except Exception as exc:
+        return False, f"업데이트 실행 실패: {exc}"

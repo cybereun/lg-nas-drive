@@ -108,6 +108,21 @@ class _UpdateDownloadWorker(QThread):
             self.finished.emit(False, "", str(exc))
 
 
+class _PreUpgradeWorker(QThread):
+    """Safely unmounts drives off the UI thread so the window never freezes."""
+
+    finished = Signal(str)  # installer_path
+
+    def __init__(self, manager: MountManager, installer_path: str) -> None:
+        super().__init__()
+        self.manager = manager
+        self.installer_path = installer_path
+
+    def run(self) -> None:
+        self.manager.shutdown()
+        self.finished.emit(self.installer_path)
+
+
 class _DiagnosticWorker(QThread):
     progress = Signal(str)
     finished = Signal(list)
@@ -287,6 +302,7 @@ class MainWindow(QMainWindow):
         self._login_worker: _LoginTestWorker | None = None
         self._update_check_worker: _UpdateCheckWorker | None = None
         self._update_dl_worker: _UpdateDownloadWorker | None = None
+        self._pre_upgrade_worker: _PreUpgradeWorker | None = None
         self._pending_release: ReleaseInfo | None = None
 
         self.setWindowTitle(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
@@ -1064,17 +1080,25 @@ class MainWindow(QMainWindow):
             self.lbl_update_banner.setText(f"⚠ 업데이트 다운로드 실패: {err_msg}")
             return
 
-        from pathlib import Path
+        self.btn_install_update.setEnabled(False)
+        self.btn_install_update.setText("설치 준비 중...")
+        self.manager.log("업데이트 다운로드 완료 -> 연결된 드라이브를 백그라운드에서 안전 해제 중...")
+        self.lbl_update_banner.setText("⚙ 열려 있는 탐색기와 드라이브를 안전하게 정리한 뒤 업데이트를 설치합니다...")
 
-        self.manager.log("업데이트 다운로드 완료 -> 연결된 드라이브를 안전하게 해제하고 설치를 시작합니다...")
-        self.lbl_update_banner.setText("⚙ 드라이브 안전 해제 후 업데이트를 설치하고 자동 재실행합니다...")
-        self.manager.shutdown()
+        self._pre_upgrade_worker = _PreUpgradeWorker(self.manager, installer_path)
+        self._pre_upgrade_worker.finished.connect(self._on_pre_upgrade_ready)
+        self._pre_upgrade_worker.start()
+
+    def _on_pre_upgrade_ready(self, installer_path: str) -> None:
+        from pathlib import Path
 
         if self._pending_release:
             record_update_attempt(self._pending_release.version)
 
-        launched, launch_msg = launch_silent_upgrade(Path(installer_path))
+        launched, launch_msg = launch_silent_upgrade(Path(installer_path), wait_pid=os.getpid())
         if not launched:
+            self.btn_install_update.setEnabled(True)
+            self.btn_install_update.setText("⬇ 지금 업데이트 및 재실행")
             self.manager.log(launch_msg)
             self.lbl_update_banner.setText(f"⚠ {launch_msg}")
             self.manager.start_watchdog()
