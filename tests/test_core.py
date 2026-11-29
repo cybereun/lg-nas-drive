@@ -81,10 +81,15 @@ def test_rclone_env_ftp_and_sftp() -> None:
     assert "N:" in args
     assert "lgnas:" in args
     assert "--vfs-cache-mode" in args
+    assert "writes" in args
+    assert "--network-mode" in args
+    assert "--no-checksum" in args
     assert env["RCLONE_CONFIG"] == "NUL"
     assert env["RCLONE_CONFIG_LGNAS_TYPE"] == "ftp"
     assert env["RCLONE_CONFIG_LGNAS_EXPLICIT_TLS"] == "false"
     assert env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] == "true"
+    assert env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] == "30s"
+    assert int(env["RCLONE_CONFIG_LGNAS_CONCURRENCY"]) >= 3
 
     sftp_map = DriveMapping(drive_letter="Z", remote_path="/service", volume_name="Service", protocol=PROTOCOL_SFTP)
     lan_route = RouteResult(mode="lan", host="192.168.0.100", port=2020)
@@ -101,6 +106,29 @@ def test_rclone_env_ftp_and_sftp() -> None:
     assert env2["RCLONE_CONFIG_LGNAS_TYPE"] == "sftp"
     assert "diffie-hellman-group14-sha1" in env2["RCLONE_CONFIG_LGNAS_KEY_EXCHANGE"]
     assert "aes128-ctr" in env2["RCLONE_CONFIG_LGNAS_CIPHERS"]
+
+
+def test_legacy_v1_config_migration() -> None:
+    legacy_raw = {
+        "lan_host": "192.168.0.100",
+        "username": "admin",
+        "ftp_concurrency": 1,
+        "drives": [
+            {
+                "id": "default-root",
+                "drive_letter": "W",
+                "remote_path": "/",
+                "volume_name": "LG NAS (NC5)",
+                "protocol": "ftp",
+                "network_mode": False,
+            }
+        ],
+    }
+    migrated = NasSettings.from_dict(legacy_raw)
+    assert migrated.config_version == 2
+    assert migrated.vfs_cache_mode == "writes"
+    assert migrated.ftp_concurrency == 4
+    assert migrated.drives[0].network_mode is True
 
 
 def test_rclone_obscure_if_present() -> None:

@@ -32,7 +32,7 @@ class DriveMapping:
     protocol: str = PROTOCOL_FTP
     enabled: bool = True
     auto_mount: bool = True
-    network_mode: bool = False  # False = Local disk style (best Explorer compat), True = Network drive style
+    network_mode: bool = True  # True = Windows Network Drive (prevents Explorer/Defender thumbnail freeze on HDD NAS)
 
     def normalized_letter(self) -> str:
         letter = (self.drive_letter or "N").strip().upper().rstrip(":")
@@ -62,10 +62,12 @@ class NasSettings:
     password_encrypted: str = ""
 
     # Connection behavior
+    config_version: int = 2
     auto_switch_network: bool = True
     prefer_mode: str = "auto"  # "auto", "lan", "wan"
     ftp_disable_epsv_on_wan: bool = True
     ftp_concurrency: int = 4
+    vfs_cache_mode: str = "writes"  # "writes" (recommended for HDD NAS) or "full"
     vfs_cache_max_size_gb: int = 2
     vfs_cache_max_age_min: int = 60
 
@@ -87,7 +89,7 @@ class NasSettings:
                 protocol=PROTOCOL_FTP,
                 enabled=True,
                 auto_mount=True,
-                network_mode=False,
+                network_mode=True,
             )
         ]
     )
@@ -114,9 +116,21 @@ class NasSettings:
 
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()} - {"drives"}
         filtered_root = {k: v for k, v in raw.items() if k in valid_fields}
+        is_legacy_v1 = int(raw.get("config_version", 1)) < 2
         settings = cls(**filtered_root)
         if drives:
             settings.drives = drives
+
+        # Auto-migrate v1.0.0 settings that caused Explorer/GPU thumbnail hangs on spinning HDD NAS
+        if is_legacy_v1:
+            settings.config_version = 2
+            settings.vfs_cache_mode = "writes"
+            if int(settings.ftp_concurrency or 0) < 4:
+                settings.ftp_concurrency = 4
+            for drv in settings.drives:
+                if drv.protocol in (PROTOCOL_FTP, "sftp"):
+                    drv.network_mode = True
+
         return settings
 
 

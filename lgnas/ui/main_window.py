@@ -264,6 +264,7 @@ class MainWindow(QMainWindow):
             on_connect_all=self._on_connect_all,
             on_disconnect_all=self._on_disconnect_all,
             on_reconnect_all=self._on_reconnect_all,
+            on_refresh_cache=self._on_refresh_dir_caches,
             on_open_admin=self._on_open_admin_web,
             on_send_wol=self._on_send_wol,
             on_quit=self.quit_application,
@@ -385,6 +386,11 @@ class MainWindow(QMainWindow):
         sec_lbl.setObjectName("SectionTitle")
         bar.addWidget(sec_lbl)
         bar.addStretch()
+
+        btn_refresh_dir = QPushButton("🔄 폴더 새로고침")
+        btn_refresh_dir.setToolTip("다른 기기에서 추가한 파일이 바로 보이도록 폴더 목록 캐시를 갱신합니다.")
+        btn_refresh_dir.clicked.connect(self._on_refresh_dir_caches)
+        bar.addWidget(btn_refresh_dir)
 
         btn_reconnect = QPushButton("↻ 네트워크 재감지")
         btn_reconnect.clicked.connect(self._on_reconnect_all)
@@ -523,17 +529,22 @@ class MainWindow(QMainWindow):
         self.in_prefer_mode.addItem("외부망 고정 (DDNS/공인 IP 전용)", "wan")
         form2.addRow("네트워크 선택 방식", self.in_prefer_mode)
 
+        self.in_vfs_mode = QComboBox()
+        self.in_vfs_mode.addItem("writes (추천 · 탐색기 프리징 방지 · 구형 HDD 보호)", "writes")
+        self.in_vfs_mode.addItem("full (읽기/쓰기 전체 캐시 · 대용량 반복 재생용)", "full")
+        form2.addRow("VFS 캐시 모드", self.in_vfs_mode)
+
         perf_row = QHBoxLayout()
         self.in_cache_gb = QSpinBox()
         self.in_cache_gb.setRange(1, 50)
         self.in_cache_gb.setSuffix(" GB")
         self.in_ftp_conc = QSpinBox()
-        self.in_ftp_conc.setRange(1, 8)
+        self.in_ftp_conc.setRange(3, 8)
         self.in_ftp_conc.setSuffix(" 세션")
         perf_row.addWidget(QLabel("최대 임시 캐시:"))
         perf_row.addWidget(self.in_cache_gb)
         perf_row.addSpacing(12)
-        perf_row.addWidget(QLabel("FTP 동시 연결:"))
+        perf_row.addWidget(QLabel("FTP 동시 연결 (최소 3):"))
         perf_row.addWidget(self.in_ftp_conc)
         perf_row.addStretch()
         form2.addRow("VFS 성능 튜닝", perf_row)
@@ -681,8 +692,13 @@ class MainWindow(QMainWindow):
                 self.in_prefer_mode.setCurrentIndex(idx)
                 break
 
+        for idx in range(self.in_vfs_mode.count()):
+            if self.in_vfs_mode.itemData(idx) == (s.vfs_cache_mode or "writes"):
+                self.in_vfs_mode.setCurrentIndex(idx)
+                break
+
         self.in_cache_gb.setValue(int(s.vfs_cache_max_size_gb))
-        self.in_ftp_conc.setValue(int(s.ftp_concurrency))
+        self.in_ftp_conc.setValue(max(3, int(s.ftp_concurrency)))
         self.chk_startup.setChecked(is_autostart_enabled() or s.start_with_windows)
         self.chk_auto_connect.setChecked(s.auto_connect_on_start)
         self.chk_auto_switch.setChecked(s.auto_switch_network)
@@ -700,8 +716,10 @@ class MainWindow(QMainWindow):
         s.username = self.in_username.text().strip()
         s.set_password(self.in_password.text())
         s.prefer_mode = str(self.in_prefer_mode.currentData() or "auto")
+        s.vfs_cache_mode = str(self.in_vfs_mode.currentData() or "writes")
         s.vfs_cache_max_size_gb = self.in_cache_gb.value()
-        s.ftp_concurrency = self.in_ftp_conc.value()
+        s.ftp_concurrency = max(3, self.in_ftp_conc.value())
+        s.config_version = 2
         s.start_with_windows = self.chk_startup.isChecked()
         s.auto_connect_on_start = self.chk_auto_connect.isChecked()
         s.auto_switch_network = self.chk_auto_switch.isChecked()
@@ -808,6 +826,9 @@ class MainWindow(QMainWindow):
 
     def _on_reconnect_all(self) -> None:
         self._run_bg(self.manager.reconnect_all)
+
+    def _on_refresh_dir_caches(self) -> None:
+        self._run_bg(self.manager.refresh_dir_caches)
 
     def _on_toggle_drive(self, drive_id: str) -> None:
         st = self.manager.get_drive_state(drive_id)

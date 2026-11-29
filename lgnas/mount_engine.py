@@ -6,6 +6,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -122,6 +123,15 @@ def obscure_rclone_password(rclone_exe: Path, plain_password: str) -> str:
     return proc.stdout.decode("utf-8").strip()
 
 
+def _sanitize_network_volname(label: str, fallback: str = "LG_NAS_NC5") -> str:
+    """Create a Windows-safe UNC share name for WinFsp --network-mode."""
+    cleaned = re.sub(r'[\\/:*?"<>|()\[\]]+', " ", (label or "").strip())
+    cleaned = re.sub(r"\s+", "_", cleaned).strip("_")
+    if not cleaned:
+        cleaned = fallback
+    return f"\\\\lgnas\\{cleaned[:32]}"
+
+
 def build_rclone_env_and_args(
     rclone_exe: Path,
     mapping: DriveMapping,
@@ -130,12 +140,17 @@ def build_rclone_env_and_args(
     obscured_password: str,
     rc_port: int,
 ) -> tuple[list[str], dict[str, str]]:
-    """Construct clean rclone mount command and credential-safe environment variables."""
+    """Construct Explorer-safe, HDD-friendly rclone mount command and env vars."""
     letter = mapping.normalized_letter()
     remote_path = mapping.normalized_remote_path().lstrip("/")
     target = f"lgnas:{remote_path}" if remote_path else "lgnas:"
     mount_point = f"{letter}:"
-    volname = (mapping.volume_name or f"LG NAS ({letter})").strip()
+    raw_volname = (mapping.volume_name or f"LG NAS ({letter})").strip()
+    volname = (
+        _sanitize_network_volname(raw_volname, fallback=f"LG_NAS_{letter}")
+        if mapping.network_mode
+        else raw_volname
+    )
     cache_dir = VFS_CACHE_DIR / mapping.id
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -158,17 +173,28 @@ def build_rclone_env_and_args(
         env["RCLONE_CONFIG_LGNAS_SKIP_LINKS"] = "true"
         env["RCLONE_CONFIG_LGNAS_MD5SUM_COMMAND"] = "none"
         env["RCLONE_CONFIG_LGNAS_SHA1SUM_COMMAND"] = "none"
+        env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] = "30s"
     else:
-        # Default: FTP (ProFTPD on LG NAS NC5: UTF-8, MLSD, MDTM, MFMT, REST, Passive)
+        # Default: FTP tuned for legacy spinning 3.5" HDD NAS (ProFTPD)
+        # Keep concurrency >= 3 so directory browsing never deadlocks behind a file read
+        safe_concurrency = max(3, min(8, int(settings.ftp_concurrency or 4)))
         env["RCLONE_CONFIG_LGNAS_TYPE"] = "ftp"
         env["RCLONE_CONFIG_LGNAS_HOST"] = route.host
         env["RCLONE_CONFIG_LGNAS_PORT"] = str(route.port or settings.ftp_port or DEFAULT_FTP_PORT)
         env["RCLONE_CONFIG_LGNAS_USER"] = settings.username
         env["RCLONE_CONFIG_LGNAS_PASS"] = obscured_password
         env["RCLONE_CONFIG_LGNAS_EXPLICIT_TLS"] = "false"
-        env["RCLONE_CONFIG_LGNAS_CONCURRENCY"] = str(max(1, min(8, int(settings.ftp_concurrency or 4))))
+        env["RCLONE_CONFIG_LGNAS_CONCURRENCY"] = str(safe_concurrency)
+        env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] = "30s"
+        env["RCLONE_CONFIG_LGNAS_CLOSE_TIMEOUT"] = "5s"
+        env["RCLONE_CONFIG_LGNAS_SHUT_TIMEOUT"] = "5s"
+        env["RCLONE_CONFIG_LGNAS_NO_CHECK_UPLOAD"] = "true"
         if route.mode == "wan" and settings.ftp_disable_epsv_on_wan:
             env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] = "true"
+
+    cache_mode = (settings.vfs_cache_mode or "writes").lower()
+    if cache_mode not in ("writes", "full", "minimal"):
+        cache_mode = "writes"
 
     args = [
         str(rclone_exe),
@@ -178,31 +204,37 @@ def build_rclone_env_and_args(
         "--config",
         "NUL",
         "--vfs-cache-mode",
-        "full",
+        cache_mode,
         "--vfs-cache-max-age",
         f"{max(5, int(settings.vfs_cache_max_age_min or 60))}m",
         "--vfs-cache-max-size",
         f"{max(1, int(settings.vfs_cache_max_size_gb or 2))}G",
         "--vfs-write-back",
-        "2s",
+        "3s",
+        "--buffer-size",
+        "1M",
         "--vfs-read-chunk-size",
-        "16M",
+        "1M",
         "--vfs-read-chunk-size-limit",
-        "128M",
+        "8M",
+        "--vfs-read-chunk-streams",
+        "0",
+        "--vfs-fast-fingerprint",
+        "--no-checksum",
         "--dir-cache-time",
-        "20s",
+        "5m",
         "--attr-timeout",
-        "5s",
+        "30s",
         "--poll-interval",
         "0",
         "--contimeout",
-        "8s",
+        "5s",
         "--timeout",
-        "30s",
+        "12s",
         "--retries",
-        "3",
+        "1",
         "--low-level-retries",
-        "5",
+        "2",
         "--cache-dir",
         str(cache_dir),
         "--volname",
@@ -602,6 +634,32 @@ class MountManager:
         self.unmount_all()
         time.sleep(0.5)
         self.mount_all_enabled()
+
+    def refresh_dir_caches(self) -> tuple[bool, str]:
+        """Flush in-memory VFS directory cache across all mounted drives via RC API."""
+        refreshed = 0
+        with self._lock:
+            targets = [
+                (st.drive_letter, st.rc_port)
+                for st in self._states.values()
+                if st.status == "connected" and st.rc_port
+            ]
+        for letter, rc_port in targets:
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{rc_port}/vfs/forget",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=2.5):
+                    refreshed += 1
+                    self.log(f"[{letter}:] 폴더 목록 캐시 새로고침 완료")
+            except Exception as exc:
+                self.log(f"[{letter}:] 캐시 새로고침 실패: {exc}")
+        if refreshed:
+            return True, f"{refreshed}개 드라이브의 폴더 목록 캐시를 새로고침했습니다."
+        return False, "연결된 가상 드라이브가 없습니다."
 
     def clear_vfs_cache(self) -> tuple[bool, str]:
         """Clear local VFS cache directory when all drives are disconnected."""

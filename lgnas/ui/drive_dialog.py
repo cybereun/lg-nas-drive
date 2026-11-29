@@ -161,8 +161,8 @@ class DriveMappingDialog(QDialog):
         self.auto_mount_chk.setChecked(True)
         form.addRow("", self.auto_mount_chk)
 
-        self.network_mode_chk = QCheckBox("네트워크 드라이브 스타일로 표시 (기본값 해제 시 로컬 디스크처럼 동작)")
-        self.network_mode_chk.setChecked(False)
+        self.network_mode_chk = QCheckBox("네트워크 드라이브 모드로 연결 (권장 · 동영상 폴더 탐색기 프리징 방지)")
+        self.network_mode_chk.setChecked(True)
         form.addRow("", self.network_mode_chk)
 
         root.addLayout(form)

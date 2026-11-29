@@ -21,6 +21,7 @@ class TrayController:
         on_connect_all,
         on_disconnect_all,
         on_reconnect_all,
+        on_refresh_cache,
         on_open_admin,
         on_send_wol,
         on_quit,
@@ -30,6 +31,7 @@ class TrayController:
         self._on_connect_all = on_connect_all
         self._on_disconnect_all = on_disconnect_all
         self._on_reconnect_all = on_reconnect_all
+        self._on_refresh_cache = on_refresh_cache
         self._on_open_admin = on_open_admin
         self._on_send_wol = on_send_wol
         self._on_quit = on_quit
@@ -105,6 +107,10 @@ class TrayController:
         act_reconnect = QAction("↻  네트워크 재감지 및 재연결", self.menu)
         act_reconnect.triggered.connect(self._on_reconnect_all)
         self.menu.addAction(act_reconnect)
+
+        act_refresh = QAction("🔄  폴더 목록 캐시 새로고침", self.menu)
+        act_refresh.triggered.connect(self._on_refresh_cache)
+        self.menu.addAction(act_refresh)
 
         act_disconnect = QAction("■  전체 드라이브 해제", self.menu)
         act_disconnect.triggered.connect(self._on_disconnect_all)
