@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import subprocess
 import sys
 
 from PySide6.QtCore import Qt
@@ -13,6 +15,29 @@ from lgnas.config import load_settings
 from lgnas.constants import APP_DISPLAY_NAME, SINGLE_INSTANCE_KEY
 from lgnas.ui.main_window import MainWindow
 from lgnas.ui.theme import APP_STYLESHEET
+
+
+def _relaunch_non_elevated_if_needed() -> bool:
+    """If launched elevated (e.g. after UAC installer), delegate to standard Explorer shell.
+
+    Windows isolates UAC-elevated network drive letters from standard explorer.exe,
+    so running non-elevated ensures mounted drives (e.g. W:\\) are always visible.
+    """
+    if not getattr(sys, "frozen", False):
+        return False
+    if "--allow-admin" in sys.argv:
+        return False
+    try:
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+    if not is_admin:
+        return False
+    try:
+        subprocess.Popen(["explorer.exe", sys.executable])
+        return True
+    except Exception:
+        return False
 
 
 def _notify_running_instance() -> bool:
@@ -29,6 +54,9 @@ def _notify_running_instance() -> bool:
 
 
 def main() -> int:
+    if _relaunch_non_elevated_if_needed():
+        return 0
+
     parser = argparse.ArgumentParser(description=APP_DISPLAY_NAME)
     parser.add_argument(
         "--minimized",
