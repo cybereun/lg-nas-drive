@@ -68,6 +68,7 @@ from ..updater import (
     launch_silent_upgrade,
     record_update_attempt,
 )
+from .console_tab import NasConsoleTab
 from .drive_dialog import DriveMappingDialog
 from .tray import TrayController
 
@@ -353,7 +354,7 @@ class MainWindow(QMainWindow):
         if self.settings.auto_connect_on_start and self.settings.username:
             self._on_connect_all()
         elif not self.settings.username and not start_minimized:
-            self.tabs.setCurrentIndex(1)  # Jump straight to Settings on first launch
+            self.tabs.setCurrentIndex(2)  # Jump straight to Settings on first launch
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -410,10 +411,19 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         main_layout.addWidget(self.tabs, 1)
 
+        self.console_tab = NasConsoleTab(
+            settings=self.settings,
+            on_log=self.manager.log,
+            on_send_wol=self._on_send_wol,
+            is_drive_connected_fn=self.manager.is_any_connected,
+        )
+
         self.tabs.addTab(self._build_drives_tab(), "  드라이브 관리  ")
+        self.tabs.addTab(self.console_tab, "  📊 NAS 관리 콘솔  ")
         self.tabs.addTab(self._build_settings_tab(), "  연결 및 계정 설정  ")
         self.tabs.addTab(self._build_diagnostics_tab(), "  상태 진단 및 도구  ")
         self.tabs.addTab(self._build_logs_tab(), "  실시간 로그  ")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
     # ------------------------------------------------------------------
     # Tab 1: Drives
@@ -477,7 +487,7 @@ class MainWindow(QMainWindow):
         ab_lbl.setStyleSheet("color: #92400E; font-weight: 600;")
         ab_layout.addWidget(ab_lbl, 1)
         ab_btn = QPushButton("계정 설정으로 이동")
-        ab_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
+        ab_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
         ab_layout.addWidget(ab_btn)
         layout.addWidget(self.account_banner)
 
@@ -961,6 +971,9 @@ class MainWindow(QMainWindow):
     def _run_bg(self, fn) -> None:
         threading.Thread(target=fn, daemon=True).start()
 
+    def _on_tab_changed(self, index: int) -> None:
+        self.console_tab.set_tab_active(self.tabs.widget(index) is self.console_tab)
+
     def _on_connect_all(self) -> None:
         if not self.settings.username:
             QMessageBox.information(
@@ -968,7 +981,7 @@ class MainWindow(QMainWindow):
                 "계정 정보 입력 필요",
                 "먼저 [연결 및 계정 설정] 탭에서 LG NAS 아이디와 비밀번호를 저장해 주세요.",
             )
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(2)
             return
         self._run_bg(self.manager.mount_all_enabled)
 
@@ -1121,7 +1134,7 @@ class MainWindow(QMainWindow):
                     "계정 정보 입력 필요",
                     "먼저 [연결 및 계정 설정] 탭에서 LG NAS 아이디와 비밀번호를 저장해 주세요.",
                 )
-                self.tabs.setCurrentIndex(1)
+                self.tabs.setCurrentIndex(2)
                 return
             self._run_bg(lambda: self.manager.mount_drive(drive_id))
 
@@ -1186,6 +1199,7 @@ class MainWindow(QMainWindow):
         save_settings(self.settings)
         ok_auto, msg_auto = set_autostart(self.settings.start_with_windows, minimized=True)
         self.manager.update_settings(self.settings)
+        self.console_tab.update_settings(self.settings)
         self.manager.log(f"설정을 저장했습니다. ({msg_auto})")
         if not ok_auto:
             QMessageBox.warning(self, "시작프로그램 경고", msg_auto)
