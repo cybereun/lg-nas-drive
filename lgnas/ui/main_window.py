@@ -416,6 +416,7 @@ class MainWindow(QMainWindow):
             on_log=self.manager.log,
             on_send_wol=self._on_send_wol,
             is_drive_connected_fn=self.manager.is_any_connected,
+            get_mounted_root_fn=self._get_first_mounted_root,
         )
 
         self.tabs.addTab(self._build_drives_tab(), "  드라이브 관리  ")
@@ -973,6 +974,12 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, index: int) -> None:
         self.console_tab.set_tab_active(self.tabs.widget(index) is self.console_tab)
+
+    def _get_first_mounted_root(self) -> str:
+        for st in self.manager.get_all_states():
+            if st.status == "connected" and st.drive_letter:
+                return f"{st.drive_letter.rstrip(':')}:\\"
+        return ""
 
     def _on_connect_all(self) -> None:
         if not self.settings.username:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 import webbrowser
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -110,6 +112,7 @@ class NasConsoleTab(QWidget):
         on_log,
         on_send_wol,
         is_drive_connected_fn,
+        get_mounted_root_fn=None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -117,6 +120,7 @@ class NasConsoleTab(QWidget):
         self._on_log = on_log
         self._on_send_wol = on_send_wol
         self._is_drive_connected = is_drive_connected_fn
+        self._get_mounted_root = get_mounted_root_fn
 
         self.client = LgNasAdminClient(settings)
         self._services = ServicesSnapshot()
@@ -287,15 +291,20 @@ class NasConsoleTab(QWidget):
         self.btn_win_iscsi.clicked.connect(self._on_connect_win_iscsi)
         odd_btns.addWidget(self.btn_win_iscsi)
 
-        btn_iscsi_ui = QPushButton("⚙ Windows iSCSI 창")
-        btn_iscsi_ui.clicked.connect(open_windows_iscsi_ui)
-        odd_btns.addWidget(btn_iscsi_ui)
+        self.btn_iscsi_ui = QPushButton("⚙ Windows iSCSI 창")
+        self.btn_iscsi_ui.clicked.connect(open_windows_iscsi_ui)
+        odd_btns.addWidget(self.btn_iscsi_ui)
 
-        btn_odd_web = QPushButton("🔥 DVD/BD 기록 웹 열기")
-        btn_odd_web.clicked.connect(
+        self.btn_cd_backup_folder = QPushButton("📂 CD 백업·이미지 폴더")
+        self.btn_cd_backup_folder.setObjectName("SuccessBtn")
+        self.btn_cd_backup_folder.clicked.connect(self._on_open_cd_backup_folder)
+        odd_btns.addWidget(self.btn_cd_backup_folder)
+
+        self.btn_odd_web = QPushButton("🔥 DVD/BD 기록·굽기 웹 열기")
+        self.btn_odd_web.clicked.connect(
             lambda: webbrowser.open(f"{self.client.get_base_url()}/record/data_record.html")
         )
-        odd_btns.addWidget(btn_odd_web)
+        odd_btns.addWidget(self.btn_odd_web)
         odd_v.addLayout(odd_btns)
         layout.addWidget(odd_card)
 
@@ -529,6 +538,30 @@ class NasConsoleTab(QWidget):
             free = f" (여유 {odd.free_str})" if odd.free_str else ""
             self.lbl_odd_status.setText(f"디스크: {odd.disc_name}{cap}{free} — {odd.status_korean}")
 
+        self.btn_iscsi_toggle.setVisible(odd.iscsi_supported)
+        self.btn_win_iscsi.setVisible(odd.iscsi_supported)
+        self.btn_iscsi_ui.setVisible(odd.iscsi_supported)
+        self.btn_cd_backup_folder.setVisible(True)
+
+        if not odd.iscsi_supported:
+            self.lbl_iscsi_pill.setText("ODD 굽기·읽기 지원 (NC5: iSCSI 미지원)")
+            self.lbl_iscsi_pill.setStyleSheet(
+                "background-color: #FEF3C7; color: #92400E; padding: 3px 10px; "
+                "border-radius: 10px; font-size: 11px; font-weight: 700;"
+            )
+            self.lbl_odd_detail.setText(
+                "안내: 현재 LG NAS 모델(NC5) 펌웨어는 Windows 시디롬 가상화(iSCSI ODD)를 지원하지 않습니다. "
+                "대신 NAS 본체 ODD의 디스크 인식 확인, [DVD/BD 기록·굽기 웹 열기], "
+                "[CD 백업·이미지 폴더](/volume1/service/backup)를 활용할 수 있습니다.\n"
+                "※ 디스크를 넣었는데도 '디스크 없음(NODISC)'으로 표시된다면 트레이를 뺐다 다시 넣거나 "
+                "(음악 CD·손상 디스크 또는 노후 ODD 픽업 미인식 여부) 확인해 주세요."
+            )
+            return
+
+        self.lbl_odd_detail.setText(
+            "팁: [iSCSI ODD 켜기] 후 [내 PC 시디롬으로 연결]을 누르면 터미널 창 없이 백그라운드에서 "
+            "Windows 시디롬으로 자동 연결됩니다."
+        )
         if odd.iscsi_enabled:
             self.lbl_iscsi_pill.setText("iSCSI ODD: ON (공유 중)")
             self.lbl_iscsi_pill.setStyleSheet(
@@ -609,11 +642,21 @@ class NasConsoleTab(QWidget):
         self._run_action(lambda: self.client.set_iscsi_odd(target))
 
     def _on_connect_win_iscsi(self) -> None:
+        if not self._odd.iscsi_supported:
+            QMessageBox.information(
+                self,
+                "iSCSI ODD 미지원 모델",
+                "현재 LG NAS 모델(NC5 / N2R5DD2) 펌웨어는 iSCSI ODD 기능을 지원하지 않습니다.\n"
+                "(TCP 3260 포트 및 디스크 관리 iSCSI 메뉴 미제공)\n\n"
+                "대신 [DVD/BD 기록·굽기 웹 열기] 또는 [CD 백업·이미지 폴더]를 사용해 주세요.",
+            )
+            return
+
         if not self._odd.iscsi_enabled:
             reply = QMessageBox.question(
                 self,
                 "iSCSI ODD 먼저 켜기",
-                "LG NAS의 iSCSI ODD 공유 기능이 꺼져 있습니다.\n먼저 iSCSI ODD를 켠 뒤 Windows 시디롬으로 연결할까요?",
+                "LG NAS의 iSCSI ODD 공유 기능이 꺼져 있습니다.\n먼저 iSCSI ODD를 켠 뒤 백그라운드에서 Windows 시디롬으로 연결할까요?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if reply != QMessageBox.StandardButton.Yes:
@@ -628,12 +671,28 @@ class NasConsoleTab(QWidget):
             self._run_action(_enable_and_connect)
             return
 
-        ok, msg = connect_windows_iscsi_odd(self.settings.lan_host)
-        self._on_log(f"[ODD iSCSI] {msg}")
-        if ok:
-            QMessageBox.information(self, "Windows 시디롬 연결", msg)
-        else:
-            QMessageBox.warning(self, "Windows 시디롬 연결 실패", msg)
+        self._run_action(lambda: connect_windows_iscsi_odd(self.settings.lan_host), need_reload=False)
+
+    def _on_open_cd_backup_folder(self) -> None:
+        root = self._get_mounted_root() if callable(self._get_mounted_root) else ""
+        if root:
+            candidates = [
+                Path(root) / "volume1" / "service" / "backup",
+                Path(root) / "service" / "backup",
+                Path(root),
+            ]
+            for path in candidates:
+                if path.exists():
+                    os.startfile(str(path))
+                    self._on_log(f"[ODD] CD 백업·이미지 폴더 열기: {path}")
+                    return
+        QMessageBox.information(
+            self,
+            "CD 백업·이미지 폴더 안내",
+            "먼저 [드라이브 관리] 탭에서 LG NAS 루트(/) 드라이브를 연결해 주세요.\n\n"
+            "연결된 드라이브 안의 `/volume1/service/backup/cd-data` 및 `cd-image` 폴더에서 "
+            "CD 데이터·ISO 이미지를 관리할 수 있습니다.",
+        )
 
     def _on_power_action(self, mode: str) -> None:
         label = "재부팅" if mode == "Restart" else "안전 종료"

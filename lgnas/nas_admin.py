@@ -11,9 +11,12 @@ from dataclasses import dataclass, field
 import hashlib
 import http.cookiejar
 import json
+from pathlib import Path
 import re
 import subprocess
+import tempfile
 import threading
+import time
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -82,13 +85,16 @@ class OddStatus:
     writable: bool = False
     blank: bool = False
     mounted: bool = False
+    iscsi_supported: bool = False
     iscsi_enabled: bool = False
+    iscsi_port_open: bool = False
     iscsi_target: str = ""
+    odd_burn_supported: bool = True
 
     @property
     def status_korean(self) -> str:
         code = (self.status or "NODISC").upper()
-        if self.iscsi_enabled or code == "ISCSI":
+        if (self.iscsi_supported and self.iscsi_enabled) or code == "ISCSI":
             return "iSCSI ODD 공유 모드 활성 (PC 시디롬 연결 가능)"
         mapping = {
             "NODISC": "디스크 없음 (트레이 비어 있음)",
@@ -132,6 +138,9 @@ class LgNasAdminClient:
         self._csrf = ""
         self._base_url = ""
         self._logged_in = False
+        self._caps_loaded = False
+        self._iscsi_supported = False
+        self._odd_burn_supported = True
 
     def update_settings(self, settings: NasSettings) -> None:
         with self._lock:
@@ -152,6 +161,9 @@ class LgNasAdminClient:
         self._csrf = ""
         self._base_url = ""
         self._logged_in = False
+        self._caps_loaded = False
+        self._iscsi_supported = False
+        self._odd_burn_supported = True
 
     def _resolve_base_url(self) -> str:
         port = int(self.settings.admin_port or DEFAULT_ADMIN_PORT)
@@ -472,17 +484,47 @@ class LgNasAdminClient:
     # ------------------------------------------------------------------
     # Optical Drive (CD / DVD / BD ODD) & iSCSI ODD
     # ------------------------------------------------------------------
-    def get_odd_status(self, refresh: bool = False) -> tuple[bool, OddStatus, str]:
-        iscsi_ok, iscsi_data, _ = self.rpc("envSet.iscsi.get", timeout=5.0)
-        iscsi_on = bool(iscsi_ok and isinstance(iscsi_data, dict) and str(iscsi_data.get("status", "")).upper() == "ON")
-        iscsi_target = str((iscsi_data or {}).get("targetName") or "") if isinstance(iscsi_data, dict) else ""
+    def _ensure_capabilities(self) -> None:
+        if self._caps_loaded:
+            return
+        ok, data, _ = self.rpc("main.shortcut.getMenuList", timeout=6.0)
+        if ok and isinstance(data, dict):
+            menu_list = data.get("menuList") or {}
+            env_set = menu_list.get("envSet") or {}
+            disk_mgmt = [str(x).lower() for x in (env_set.get("diskManagement") or [])]
+            self._iscsi_supported = "iscsi" in disk_mgmt
+            self._odd_burn_supported = bool(menu_list.get("oddBurn"))
+            self._caps_loaded = True
 
-        action = "oddBurn.disc.getInfo:refresh" if refresh else "oddBurn.disc.getInfo"
-        ok, data, msg = self.rpc(action, timeout=10.0)
+    def get_odd_status(self, refresh: bool = False) -> tuple[bool, OddStatus, str]:
+        del refresh  # LG NAS server only supports 'oddBurn.disc.getInfo' (':refresh' is client-side only)
+        self._ensure_capabilities()
+
+        iscsi_ok = False
+        iscsi_on = False
+        iscsi_target = ""
+        iscsi_port_open = False
+        if self._iscsi_supported:
+            iscsi_ok, iscsi_data, _ = self.rpc("envSet.iscsi.get", timeout=5.0)
+            iscsi_on = bool(
+                iscsi_ok and isinstance(iscsi_data, dict) and str(iscsi_data.get("status", "")).upper() == "ON"
+            )
+            iscsi_target = str((iscsi_data or {}).get("targetName") or "") if isinstance(iscsi_data, dict) else ""
+            if iscsi_on and self.settings.lan_host:
+                iscsi_port_open, _, _ = probe_tcp(self.settings.lan_host.strip(), 3260, timeout=0.6)
+
+        ok, data, msg = self.rpc("oddBurn.disc.getInfo", timeout=10.0)
         if not ok or not isinstance(data, dict):
             return (
                 iscsi_ok,
-                OddStatus(status="ISCSI" if iscsi_on else "NODISC", iscsi_enabled=iscsi_on, iscsi_target=iscsi_target),
+                OddStatus(
+                    status="ISCSI" if (self._iscsi_supported and iscsi_on) else "NODISC",
+                    iscsi_supported=self._iscsi_supported,
+                    iscsi_enabled=iscsi_on,
+                    iscsi_port_open=iscsi_port_open,
+                    iscsi_target=iscsi_target,
+                    odd_burn_supported=self._odd_burn_supported,
+                ),
                 msg,
             )
 
@@ -500,13 +542,25 @@ class LgNasAdminClient:
                 writable=str(data.get("writable") or "NO").upper() == "YES",
                 blank=str(data.get("blank") or "NO").upper() == "YES",
                 mounted=str(data.get("mounted") or "NO").upper() == "YES",
+                iscsi_supported=self._iscsi_supported,
                 iscsi_enabled=iscsi_on,
+                iscsi_port_open=iscsi_port_open,
                 iscsi_target=iscsi_target,
+                odd_burn_supported=self._odd_burn_supported,
             ),
             "ok",
         )
 
     def set_iscsi_odd(self, enabled: bool) -> tuple[bool, str]:
+        self._ensure_capabilities()
+        if not self._iscsi_supported:
+            return (
+                False,
+                "이 LG NAS 모델(펌웨어)은 iSCSI ODD 공유 기능을 지원하지 않습니다.\n"
+                "(디스크 관리 메뉴에 iSCSI 기능 없음 · TCP 3260 미지원)\n\n"
+                "내장 시디롬은 [DVD/BD 기록·굽기 웹 열기] 및 CD 백업 폴더(/volume1/service/backup)로 활용해 주세요.",
+            )
+
         _, cur, _ = self.rpc("envSet.iscsi.get", timeout=5.0)
         cur = cur if isinstance(cur, dict) else {}
         params = {
@@ -518,14 +572,24 @@ class LgNasAdminClient:
             "initiatorSecret": str(cur.get("initiatorSecret") or ""),
         }
         ok, _, msg = self.rpc("envSet.iscsi.set", params, timeout=10.0)
-        if ok:
+        if not ok:
+            return False, f"iSCSI ODD 설정 실패: {msg}"
+
+        if enabled:
+            time.sleep(1.5)
+            v_ok, v_data, _ = self.rpc("envSet.iscsi.get", timeout=5.0)
+            actual_on = bool(v_ok and isinstance(v_data, dict) and str(v_data.get("status", "")).upper() == "ON")
+            if not actual_on:
+                return (
+                    False,
+                    "NAS가 iSCSI ODD 활성화 명령을 수락했지만 실제 상태가 OFF로 유지되고 있습니다.\n"
+                    "이 NAS 펌웨어에서는 iSCSI ODD 데몬이 지원되지 않을 수 있습니다.",
+                )
             return (
                 True,
-                "iSCSI ODD 공유를 켰습니다. 이제 [내 PC 시디롬으로 연결]을 눌러 윈도우에서 바로 사용할 수 있습니다."
-                if enabled
-                else "iSCSI ODD 공유를 껐습니다.",
+                "iSCSI ODD 공유를 켰습니다. 이제 [내 PC 시디롬으로 연결]을 눌러 백그라운드로 연결할 수 있습니다.",
             )
-        return False, f"iSCSI ODD 설정 실패: {msg}"
+        return True, "iSCSI ODD 공유를 껐습니다."
 
     # ------------------------------------------------------------------
     # Power Control (Reboot / Shutdown)
@@ -541,33 +605,93 @@ class LgNasAdminClient:
 
 
 def connect_windows_iscsi_odd(nas_ip: str) -> tuple[bool, str]:
-    """Connect Windows built-in iSCSI Initiator to the LG NAS iSCSI ODD target (requires UAC)."""
+    """Connect Windows built-in iSCSI Initiator to the LG NAS iSCSI ODD target silently (no terminal window)."""
     nas_ip = (nas_ip or "").strip()
     if not nas_ip:
         return False, "NAS 내부 IP가 비어 있습니다."
 
-    ps_cmd = (
-        f"$ip = '{nas_ip}'; "
-        "Set-Service -Name MSiSCSI -StartupType Automatic -ErrorAction SilentlyContinue; "
-        "Start-Service -Name MSiSCSI -ErrorAction SilentlyContinue; "
-        "Start-Sleep -Milliseconds 600; "
-        "iscsicli QAddTargetPortal $ip | Out-Null; "
-        "$targets = (iscsicli ListTargets) | Where-Object { $_ -match 'iqn\\.' }; "
-        "foreach ($t in $targets) { $iqn = $t.Trim(); Write-Host \"Connecting $iqn...\"; iscsicli QLoginTarget $iqn | Out-Null }; "
-        "Write-Host '완료! 내 PC(탐색기)에서 연결된 CD/DVD/BD 드라이브를 확인하세요.' -ForegroundColor Green; "
-        "Start-Sleep -Seconds 3"
-    )
+    # Pre-check TCP 3260 before requesting UAC so unsupported NAS models fail cleanly without a popup
+    port_ok, _, _ = probe_tcp(nas_ip, 3260, timeout=1.5)
+    if not port_ok:
+        return (
+            False,
+            f"LG NAS({nas_ip})의 iSCSI 포트(TCP 3260)가 열려 있지 않습니다.\n"
+            "NAS에서 iSCSI ODD가 켜져 있는지(또는 이 NAS 모델이 iSCSI ODD를 지원하는지) 확인해 주세요.",
+        )
+
+    tmp_dir = Path(tempfile.gettempdir()) / "LGNasDrive_iSCSI"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    stamp = str(int(time.time() * 1000))
+    ps1_path = tmp_dir / f"connect_odd_{stamp}.ps1"
+    out_path = tmp_dir / f"connect_odd_{stamp}.json"
+
+    ps_script = f"""$ErrorActionPreference = 'Stop'
+$ip = '{nas_ip}'
+$outFile = '{str(out_path)}'
+$result = @{{ ok = $false; message = ''; targets = @() }}
+try {{
+    Set-Service -Name MSiSCSI -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name MSiSCSI -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 600
+    & iscsicli QAddTargetPortal $ip 2>&1 | Out-Null
+    $raw = & iscsicli ListTargets 2>&1
+    $targets = @($raw | Where-Object {{ $_ -match 'iqn\\.' }} | ForEach-Object {{ $_.ToString().Trim() }})
+    if ($targets.Count -eq 0) {{
+        $result.message = 'NAS에서 연결 가능한 iSCSI 시디롬 타깃(IQN)을 찾지 못했습니다.'
+    }} else {{
+        foreach ($iqn in $targets) {{
+            & iscsicli QLoginTarget $iqn 2>&1 | Out-Null
+        }}
+        $result.ok = $true
+        $result.targets = $targets
+        $result.message = 'Windows 시디롬 연결 완료 (' + ($targets -join ', ') + ')'
+    }}
+}} catch {{
+    $result.message = $_.Exception.Message
+}}
+$result | ConvertTo-Json -Compress | Set-Content -Path $outFile -Encoding UTF8
+"""
+    ps1_path.write_text(ps_script, encoding="utf-8-sig")
+
+    # SW_HIDE (0) + -WindowStyle Hidden guarantees zero terminal window flashes
     ret = ctypes.windll.shell32.ShellExecuteW(
         None,
         "runas",
         "powershell.exe",
-        f'-NoProfile -Command "{ps_cmd}"',
+        f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps1_path}"',
         None,
-        1,
+        0,
     )
     if ret <= 32:
+        try:
+            ps1_path.unlink(missing_ok=True)
+        except Exception:
+            pass
         return False, "관리자 권한 허용이 취소되었습니다."
-    return True, f"Windows iSCSI 초기자로 {nas_ip}의 ODD(CD/DVD/BD) 드라이브 연결을 시작했습니다."
+
+    # Wait quietly for background script result (up to 15s)
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        if out_path.exists():
+            try:
+                raw = out_path.read_text(encoding="utf-8-sig").strip()
+                if raw:
+                    data = json.loads(raw)
+                    try:
+                        ps1_path.unlink(missing_ok=True)
+                        out_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    return bool(data.get("ok")), str(data.get("message") or "완료되었습니다.")
+            except Exception:
+                pass
+        time.sleep(0.3)
+
+    try:
+        ps1_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return False, "백그라운드 iSCSI 연결 작업 시간이 초과되었습니다."
 
 
 def open_windows_iscsi_ui() -> None:
