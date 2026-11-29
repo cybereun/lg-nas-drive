@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Build & Release artifacts (distributed via GitHub Releases)
+build/
+dist/
+dist_release/
+stage/
+vendor/
+*.spec
+*.exe
+*.msi
+*.ico
+
+# Local settings & secrets
+config.json
+.env
+*.log
