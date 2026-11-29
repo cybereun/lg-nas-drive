@@ -90,6 +90,9 @@ def test_rclone_env_ftp_and_sftp() -> None:
     assert env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] == "true"
     assert env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] == "30s"
     assert env["RCLONE_CONFIG_LGNAS_CONCURRENCY"] == "0"
+    assert env["RCLONE_CONFIG_LGNAS_FORCE_LIST_HIDDEN"] == "true"
+    attr_idx = args.index("--attr-timeout")
+    assert args[attr_idx + 1] == "1s"
 
     sftp_map = DriveMapping(drive_letter="Z", remote_path="/service", volume_name="Service", protocol=PROTOCOL_SFTP)
     lan_route = RouteResult(mode="lan", host="192.168.0.100", port=2020)

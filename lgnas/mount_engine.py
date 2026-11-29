@@ -188,6 +188,7 @@ def build_rclone_env_and_args(
         env["RCLONE_CONFIG_LGNAS_CLOSE_TIMEOUT"] = "3s"
         env["RCLONE_CONFIG_LGNAS_SHUT_TIMEOUT"] = "3s"
         env["RCLONE_CONFIG_LGNAS_NO_CHECK_UPLOAD"] = "true"
+        env["RCLONE_CONFIG_LGNAS_FORCE_LIST_HIDDEN"] = "true"
         if route.mode == "wan" and settings.ftp_disable_epsv_on_wan:
             env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] = "true"
 
@@ -225,7 +226,7 @@ def build_rclone_env_and_args(
         "--dir-cache-time",
         "5m",
         "--attr-timeout",
-        "30s",
+        "1s",
         "--poll-interval",
         "0",
         "--contimeout",
