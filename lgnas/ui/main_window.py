@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -122,6 +123,97 @@ class _PreUpgradeWorker(QThread):
     def run(self) -> None:
         self.manager.shutdown()
         self.finished.emit(self.installer_path)
+
+
+class _UpdateProgressDialog(QDialog):
+    """Visible, crisp 3-stage update progress dialog so users always see what is happening."""
+
+    def __init__(self, version: str, on_cancel, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_cancel = on_cancel
+        self._allow_close = False
+        self.setWindowTitle(f"LG NAS Drive v{version} 업데이트")
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setFixedWidth(440)
+        self.setWindowFlags(
+            self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint
+        )
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        self.lbl_title = QLabel(f"⬇ 새 버전 v{version} 업데이트 진행 중")
+        self.lbl_title.setStyleSheet("font-size: 15px; font-weight: 800; color: #0F172A;")
+        layout.addWidget(self.lbl_title)
+
+        self.lbl_stage = QLabel("1 / 3 단계 · 설치 파일 다운로드 준비 중...")
+        self.lbl_stage.setStyleSheet("font-size: 13px; font-weight: 700; color: #A50034;")
+        layout.addWidget(self.lbl_stage)
+
+        self.lbl_detail = QLabel("GitHub Releases에서 최신 설치 파일을 내려받고 있습니다.")
+        self.lbl_detail.setStyleSheet("font-size: 12px; color: #475569;")
+        self.lbl_detail.setWordWrap(True)
+        layout.addWidget(self.lbl_detail)
+
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setFixedHeight(14)
+        layout.addWidget(self.bar)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self.btn_cancel = QPushButton("취소")
+        self.btn_cancel.clicked.connect(self._handle_cancel)
+        btn_row.addWidget(self.btn_cancel)
+        layout.addLayout(btn_row)
+
+    def _handle_cancel(self) -> None:
+        self.btn_cancel.setEnabled(False)
+        self.lbl_detail.setText("업데이트를 취소하고 있습니다...")
+        if callable(self._on_cancel):
+            self._on_cancel()
+
+    def set_download_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            pct = min(100, int(done * 100 / total))
+            self.bar.setRange(0, 100)
+            self.bar.setValue(pct)
+            self.lbl_stage.setText(f"1 / 3 단계 · 설치 파일 다운로드 중 ({pct}%)")
+            self.lbl_detail.setText(
+                f"{done / (1024 * 1024):.1f} MB / {total / (1024 * 1024):.1f} MB 다운로드 완료"
+            )
+
+    def set_stage_unmounting(self) -> None:
+        self.btn_cancel.setEnabled(False)
+        self.bar.setRange(0, 0)  # smooth indeterminate busy bar
+        self.lbl_stage.setText("2 / 3 단계 · 드라이브 및 탐색기 안전 정리 중...")
+        self.lbl_detail.setText(
+            "연결된 가상 드라이브의 캐시를 저장하고 열려 있는 탐색기 창을 [내 PC]로 이동하고 있습니다."
+        )
+
+    def set_stage_launching(self) -> None:
+        self.btn_cancel.setEnabled(False)
+        self.bar.setRange(0, 0)
+        self.lbl_stage.setText("3 / 3 단계 · 설치 프로그램 실행 및 관리자 권한 대기 중...")
+        self.lbl_detail.setText(
+            "Windows 관리자 권한(UAC) 창이 나타나면 [예]를 눌러 주세요.\n"
+            "잠시 후 설치 진행 막대 창이 표시되며, 설치가 끝나면 새 버전이 자동으로 실행됩니다."
+        )
+
+    def force_close(self) -> None:
+        self._allow_close = True
+        self.accept()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._allow_close:
+            event.accept()
+        elif self.btn_cancel.isEnabled():
+            self._handle_cancel()
+            event.ignore()
+        else:
+            event.ignore()
 
 
 class _DiagnosticWorker(QThread):
@@ -304,6 +396,7 @@ class MainWindow(QMainWindow):
         self._update_check_worker: _UpdateCheckWorker | None = None
         self._update_dl_worker: _UpdateDownloadWorker | None = None
         self._pre_upgrade_worker: _PreUpgradeWorker | None = None
+        self._update_dialog: _UpdateProgressDialog | None = None
         self._pending_release: ReleaseInfo | None = None
 
         self.setWindowTitle(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
@@ -1064,6 +1157,11 @@ class MainWindow(QMainWindow):
         if self.settings.auto_install_updates or manual:
             self._on_start_update_download()
 
+    def _close_update_dialog(self) -> None:
+        if self._update_dialog is not None:
+            self._update_dialog.force_close()
+            self._update_dialog = None
+
     def _on_start_update_download(self) -> None:
         if not self._pending_release:
             return
@@ -1079,6 +1177,14 @@ class MainWindow(QMainWindow):
         self._update_dl_worker = _UpdateDownloadWorker(rel)
         self._update_dl_worker.progress.connect(self._on_update_dl_progress)
         self._update_dl_worker.finished.connect(self._on_update_dl_finished)
+
+        self._close_update_dialog()
+        self._update_dialog = _UpdateProgressDialog(
+            version=rel.version,
+            on_cancel=self._update_dl_worker.cancel,
+            parent=self,
+        )
+        self._update_dialog.show()
         self._update_dl_worker.start()
 
     def _on_update_dl_progress(self, done: int, total: int) -> None:
@@ -1089,6 +1195,8 @@ class MainWindow(QMainWindow):
                 f"⬇ v{self._pending_release.version} 다운로드 중... {pct}% "
                 f"({done / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB)"
             )
+            if self._update_dialog is not None:
+                self._update_dialog.set_download_progress(done, total)
 
     def _on_update_dl_finished(self, ok: bool, installer_path: str, err_msg: str) -> None:
         self.update_progress.setVisible(False)
@@ -1096,14 +1204,19 @@ class MainWindow(QMainWindow):
         self.btn_install_update.setText("⬇ 지금 업데이트 및 재실행")
 
         if not ok:
+            self._close_update_dialog()
             self.manager.log(f"업데이트 다운로드 실패: {err_msg}")
             self.lbl_update_banner.setText(f"⚠ 업데이트 다운로드 실패: {err_msg}")
+            if "취소" not in (err_msg or ""):
+                QMessageBox.warning(self, "업데이트 다운로드 실패", err_msg)
             return
 
         self.btn_install_update.setEnabled(False)
         self.btn_install_update.setText("설치 준비 중...")
         self.manager.log("업데이트 다운로드 완료 -> 연결된 드라이브를 백그라운드에서 안전 해제 중...")
         self.lbl_update_banner.setText("⚙ 열려 있는 탐색기와 드라이브를 안전하게 정리한 뒤 업데이트를 설치합니다...")
+        if self._update_dialog is not None:
+            self._update_dialog.set_stage_unmounting()
 
         self._pre_upgrade_worker = _PreUpgradeWorker(self.manager, installer_path)
         self._pre_upgrade_worker.finished.connect(self._on_pre_upgrade_ready)
@@ -1112,18 +1225,29 @@ class MainWindow(QMainWindow):
     def _on_pre_upgrade_ready(self, installer_path: str) -> None:
         from pathlib import Path
 
+        if self._update_dialog is not None:
+            self._update_dialog.set_stage_launching()
+            QApplication.processEvents()
+
         if self._pending_release:
             record_update_attempt(self._pending_release.version)
 
-        launched, launch_msg = launch_silent_upgrade(Path(installer_path), wait_pid=os.getpid())
+        launched, launch_msg = launch_silent_upgrade(
+            Path(installer_path),
+            wait_pid=os.getpid(),
+            hwnd=int(self.winId()),
+        )
         if not launched:
+            self._close_update_dialog()
             self.btn_install_update.setEnabled(True)
             self.btn_install_update.setText("⬇ 지금 업데이트 및 재실행")
             self.manager.log(launch_msg)
             self.lbl_update_banner.setText(f"⚠ {launch_msg}")
             self.manager.start_watchdog()
+            QMessageBox.warning(self, "업데이트 실행 중단", launch_msg)
             return
 
+        self._close_update_dialog()
         self._quitting = True
         self.tray.hide()
         os._exit(0)

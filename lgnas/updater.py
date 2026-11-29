@@ -220,57 +220,39 @@ def navigate_explorer_away_from_drives(drive_letters: list[str]) -> None:
         pass
 
 
-def launch_silent_upgrade(installer_path: Path, wait_pid: int | None = None) -> tuple[bool, str]:
-    """Launch a detached helper that waits for LGNasDrive.exe to exit fully, then runs Setup.exe.
+def launch_silent_upgrade(
+    installer_path: Path,
+    wait_pid: int | None = None,
+    hwnd: int | None = None,
+) -> tuple[bool, str]:
+    """Launch the Inno Setup installer directly with UAC elevation and visible progress bar (/SILENT).
 
-    Eliminates Inno Setup RestartManager 'file in use' errors during auto-upgrade.
+    Passes parent window hwnd so UAC appears in the foreground, and returns True ONLY after
+    Windows confirms Setup.exe has actually started (user clicked Yes on UAC).
     """
+    del wait_pid  # Installer's InitializeSetup/PrepareToInstall cleanly handles exit timing
     if not installer_path.is_file():
         return False, "다운로드된 설치 파일을 찾을 수 없습니다."
 
     _UPDATE_DIR.mkdir(parents=True, exist_ok=True)
     log_path = _UPDATE_DIR / "install.log"
-    helper_ps1 = _UPDATE_DIR / "run_upgrade.ps1"
-    pid_val = int(wait_pid or os.getpid())
-
-    inst_escaped = str(installer_path).replace("'", "''")
-    log_escaped = str(log_path).replace("'", "''")
-    args_str = f'/SILENT /NORESTART /RELAUNCH=1 /LOG="{log_escaped}"'
-    args_escaped = args_str.replace("'", "''")
-
-    script_body = (
-        f"$targetPid = {pid_val}\n"
-        "$deadline = (Get-Date).AddSeconds(8)\n"
-        "while ((Get-Date) -lt $deadline) {\n"
-        "  $alive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue\n"
-        "  if (-not $alive) { break }\n"
-        "  Start-Sleep -Milliseconds 150\n"
-        "}\n"
-        "Start-Sleep -Milliseconds 350\n"
-        f"Start-Process -FilePath '{inst_escaped}' -ArgumentList '{args_escaped}' -Verb RunAs\n"
-    )
-    helper_ps1.write_text(script_body, encoding="utf-8")
-
-    creationflags = (
-        getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        | getattr(subprocess, "DETACHED_PROCESS", 0)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    params = (
+        f'/SILENT /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS '
+        f'/RELAUNCH=1 /LOG="{log_path}"'
     )
     try:
-        subprocess.Popen(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(helper_ps1),
-            ],
-            creationflags=creationflags,
-            close_fds=True,
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            int(hwnd) if hwnd else None,
+            "runas",
+            str(installer_path),
+            params,
+            str(installer_path.parent),
+            1,  # SW_SHOWNORMAL -> show Inno Setup's progress bar window
         )
-        return True, "업데이트 설치를 시작합니다."
+        if ret <= 32:
+            if ret == 5 or ret == 1223:
+                return False, "관리자 권한(UAC) 승인이 취소되어 업데이트를 중단했습니다."
+            return False, f"업데이트 설치 프로그램 실행 실패 (Windows 오류 코드: {ret})."
+        return True, "업데이트 설치 프로그램을 시작했습니다."
     except Exception as exc:
         return False, f"업데이트 실행 실패: {exc}"

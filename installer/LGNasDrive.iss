@@ -2,7 +2,7 @@
 ; Automatically installs WinFsp driver (if missing) + LGNasDrive.exe + bundled rclone.exe
 
 #define MyAppName "LG NAS Drive (NC5)"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.1.2"
 #define MyAppPublisher "Lebi (cybereun)"
 #define MyAppURL "https://github.com/cybereun/lg-nas-drive"
 #define MyAppExeName "LGNasDrive.exe"
@@ -38,7 +38,7 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=no
 
 [Languages]
@@ -89,12 +89,26 @@ begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
+function InitializeSetup(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  if ShouldRelaunchAfterSilent() or WizardSilent() then
+  begin
+    Sleep(350);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM LGNasDrive.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM rclone.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(500);
+  end;
+  Result := True;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM LGNasDrive.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM rclone.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(400);
+  Sleep(500);
   Result := '';
 end;

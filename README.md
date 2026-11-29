@@ -175,6 +175,11 @@ python installer/build_all.py
 
 ## 📜 버전별 업데이트 내역 (Changelog)
 
+### `v1.1.2` — 가시적 3단계 업데이트 진행 창 & 업그레이드 실행 신뢰성 근본 수정
+- **[치명 버그 수정]** `v1.0.8`~`v1.1.1`에서 `CREATE_NO_WINDOW | DETACHED_PROCESS` 플래그 충돌로 PowerShell 업그레이드 런처가 실행되지 않고 앱만 종료되던 문제 완전 해결 → `ShellExecuteW(hwnd, "runas", ...)` 직접 호출 방식으로 교체
+- **[신규]** **3단계 업데이트 진행 대화상자** 추가 (1/3 다운로드 진행률 → 2/3 드라이브·탐색기 안전 정리 → 3/3 관리자 권한(UAC) 승인 안내) 및 Inno Setup `/SILENT` 설치 진행 막대 표시
+- **[개선]** Inno Setup `InitializeSetup()` 선행 프로세스 정리 및 `CloseApplications=force` 적용으로 파일 점유 경고 완전 차단
+
 ### `v1.1.1` — ODD 기종 자동 판별 · 디스크 다시 읽기 수정 · 백그라운드 무창 실행
 - **[수정]** `main.shortcut.getMenuList` 및 포트 3260 실검증을 통해 NAS 모델별 `iSCSI ODD` 지원 여부를 자동 판별하도록 개선 (NC5 `N2R5DD2` 등 미지원 펌웨어에서 동작하지 않는 iSCSI 버튼 대신 CD 백업·이미지 폴더 열기 및 DVD/BD 기록 웹 제공)
 - **[수정]** **[🔄 디스크 다시 읽기]** 버튼이 `oddBurn.disc.getInfo:refresh`를 호출해 `"Request not supported"` 오류가 나던 버그 수정 (`oddBurn.disc.getInfo` 호출)
