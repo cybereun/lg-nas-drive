@@ -59,6 +59,7 @@ from ..network import (
     test_ftp_login,
 )
 from ..updater import (
+    RELEASES_PAGE_URL,
     ReleaseInfo,
     check_for_update,
     download_installer,
@@ -636,7 +637,6 @@ class MainWindow(QMainWindow):
         self.chk_auto_switch = QCheckBox("네트워크 변경 감지 시 내부망 ↔ 외부망 자동 전환 및 끊김 자동 재연결")
         self.chk_min_tray = QCheckBox("창 닫기(X) 버튼 클릭 시 종료하지 않고 시스템 트레이에 상주")
         self.chk_disable_epsv = QCheckBox("외부망 FTP 접속 시 PASV 호환 모드 사용 (공유기 패시브 포트포워딩 환경 권장)")
-        self.chk_auto_update = QCheckBox("GitHub 새 릴리즈 자동 감지 및 자동 다운로드·설치 후 재실행")
 
         for chk in (
             self.chk_startup,
@@ -644,11 +644,52 @@ class MainWindow(QMainWindow):
             self.chk_auto_switch,
             self.chk_min_tray,
             self.chk_disable_epsv,
-            self.chk_auto_update,
         ):
             c2.addWidget(chk)
 
         layout.addWidget(card2)
+
+        # Card 3: App Info & Software Update
+        card3 = QFrame()
+        card3.setObjectName("Card")
+        c3 = QVBoxLayout(card3)
+        c3.setContentsMargins(18, 16, 18, 16)
+        c3.setSpacing(10)
+
+        t3 = QLabel("앱 정보 및 소프트웨어 업데이트")
+        t3.setObjectName("SectionTitle")
+        c3.addWidget(t3)
+
+        ver_row = QHBoxLayout()
+        ver_badge = QLabel(f"현재 버전: v{APP_VERSION}")
+        ver_badge.setStyleSheet(
+            "background-color: #F1F5F9; color: #0F172A; padding: 4px 10px; "
+            "border-radius: 8px; font-weight: 700;"
+        )
+        ver_row.addWidget(ver_badge)
+
+        self.lbl_settings_update_status = QLabel("GitHub 최신 릴리즈를 확인해 자동 업데이트할 수 있습니다.")
+        self.lbl_settings_update_status.setObjectName("MutedText")
+        self.lbl_settings_update_status.setWordWrap(True)
+        ver_row.addWidget(self.lbl_settings_update_status, 1)
+        c3.addLayout(ver_row)
+
+        self.chk_auto_update = QCheckBox("GitHub 새 릴리즈 자동 감지 및 자동 다운로드·설치 후 재실행")
+        c3.addWidget(self.chk_auto_update)
+
+        upd_btn_row = QHBoxLayout()
+        self.btn_settings_check_update = QPushButton("⬆ 지금 업데이트 확인")
+        self.btn_settings_check_update.setObjectName("PrimaryBtn")
+        self.btn_settings_check_update.clicked.connect(lambda: self._start_update_check(manual=True))
+        upd_btn_row.addWidget(self.btn_settings_check_update)
+
+        btn_open_releases = QPushButton("🌐 GitHub 릴리즈 페이지 열기")
+        btn_open_releases.clicked.connect(lambda: webbrowser.open(RELEASES_PAGE_URL))
+        upd_btn_row.addWidget(btn_open_releases)
+        upd_btn_row.addStretch()
+        c3.addLayout(upd_btn_row)
+
+        layout.addWidget(card3)
 
         # Save bar
         save_row = QHBoxLayout()
@@ -930,6 +971,10 @@ class MainWindow(QMainWindow):
             return
         if manual:
             self.manager.log("GitHub 최신 릴리즈 업데이트를 확인하고 있습니다...")
+            if hasattr(self, "lbl_settings_update_status"):
+                self.lbl_settings_update_status.setText("GitHub 최신 릴리즈 확인 중...")
+            if hasattr(self, "btn_settings_check_update"):
+                self.btn_settings_check_update.setEnabled(False)
         self._update_check_worker = _UpdateCheckWorker(manual=manual)
         self._update_check_worker.finished.connect(self._on_update_check_done)
         self._update_check_worker.start()
@@ -938,6 +983,13 @@ class MainWindow(QMainWindow):
         self, has_update: bool, release: ReleaseInfo | None, msg: str, manual: bool
     ) -> None:
         self.manager.log(msg)
+        if hasattr(self, "btn_settings_check_update"):
+            self.btn_settings_check_update.setEnabled(True)
+        if hasattr(self, "lbl_settings_update_status"):
+            self.lbl_settings_update_status.setText(msg)
+            self.lbl_settings_update_status.setStyleSheet(
+                "color: #059669; font-weight: 700;" if has_update else "color: #475569; font-weight: 600;"
+            )
         if not has_update or release is None:
             if manual:
                 QMessageBox.information(self, "업데이트 확인", msg)
