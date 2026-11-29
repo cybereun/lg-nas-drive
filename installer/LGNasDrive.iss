@@ -2,7 +2,7 @@
 ; Automatically installs WinFsp driver (if missing) + LGNasDrive.exe + bundled rclone.exe
 
 #define MyAppName "LG NAS Drive (NC5)"
-#define MyAppVersion "1.0.5"
+#define MyAppVersion "1.0.6"
 #define MyAppPublisher "Lebi (cybereun)"
 #define MyAppURL "https://github.com/cybereun/lg-nas-drive"
 #define MyAppExeName "LGNasDrive.exe"
@@ -50,7 +50,8 @@ Name: "desktopicon"; Description: "바탕 화면에 바로 가기 만들기"; Gr
 Name: "autostart"; Description: "윈도우 시작 시 자동 실행 (시스템 트레이 상주)"; GroupDescription: "자동 실행:"
 
 [Files]
-Source: "{#StageDir}\LGNasDrive\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\LGNasDrive\*"; Excludes: "vendor\*"; DestDir: "{app}"; Flags: ignoreversion restartreplace recursesubdirs createallsubdirs
+Source: "{#StageDir}\LGNasDrive\vendor\*"; DestDir: "{app}\vendor"; Flags: onlyifdoesntexist recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -86,4 +87,14 @@ end;
 function ShouldRelaunchAfterSilent(): Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM LGNasDrive.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM rclone.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+  Result := '';
 end;

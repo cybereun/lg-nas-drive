@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 import urllib.request
 from typing import Callable
 
@@ -18,6 +19,39 @@ GITHUB_OWNER = "cybereun"
 GITHUB_REPO = "lg-nas-drive"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"
+_UPDATE_DIR = Path(tempfile.gettempdir()) / "LGNasDrive_Update"
+_ATTEMPT_FILE = _UPDATE_DIR / "last_attempt.json"
+
+
+def record_update_attempt(target_version: str) -> None:
+    """Persist last attempted version + timestamp to prevent infinite update loops."""
+    try:
+        _UPDATE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"version": target_version, "timestamp": time.time()}
+        _ATTEMPT_FILE.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def has_recent_update_attempt(target_version: str, cooldown_sec: int = 600) -> bool:
+    """Return True if an automatic upgrade to target_version was already attempted recently."""
+    try:
+        if not _ATTEMPT_FILE.is_file():
+            return False
+        data = json.loads(_ATTEMPT_FILE.read_text(encoding="utf-8"))
+        if str(data.get("version", "")) != str(target_version):
+            return False
+        elapsed = time.time() - float(data.get("timestamp", 0))
+        return 0 <= elapsed < cooldown_sec
+    except Exception:
+        return False
+
+
+def clear_update_attempt() -> None:
+    try:
+        _ATTEMPT_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 @dataclass
@@ -166,7 +200,8 @@ def launch_silent_upgrade(installer_path: Path) -> tuple[bool, str]:
     if not installer_path.is_file():
         return False, "다운로드된 설치 파일을 찾을 수 없습니다."
 
-    params = "/SILENT /CLOSEAPPLICATIONS /NORESTART /SUPPRESSMSGBOXES /RELAUNCH=1"
+    log_path = _UPDATE_DIR / "install.log"
+    params = f'/SILENT /CLOSEAPPLICATIONS /NORESTART /RELAUNCH=1 /LOG="{log_path}"'
     # ShellExecuteW returns > 32 on success
     ret = ctypes.windll.shell32.ShellExecuteW(
         None,

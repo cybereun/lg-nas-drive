@@ -62,8 +62,11 @@ from ..updater import (
     RELEASES_PAGE_URL,
     ReleaseInfo,
     check_for_update,
+    clear_update_attempt,
     download_installer,
+    has_recent_update_attempt,
     launch_silent_upgrade,
+    record_update_attempt,
 )
 from .drive_dialog import DriveMappingDialog
 from .tray import TrayController
@@ -992,6 +995,7 @@ class MainWindow(QMainWindow):
                 "color: #059669; font-weight: 700;" if has_update else "color: #475569; font-weight: 600;"
             )
         if not has_update or release is None:
+            clear_update_attempt()
             if manual:
                 QMessageBox.information(self, "업데이트 확인", msg)
             return
@@ -999,6 +1003,17 @@ class MainWindow(QMainWindow):
         self._pending_release = release
         size_mb = release.asset_size / (1024 * 1024) if release.asset_size else 0
         size_txt = f" ({size_mb:.1f} MB)" if size_mb > 0 else ""
+
+        # Anti-loop guard: never auto-launch the same failed upgrade twice within 10 minutes
+        if not manual and has_recent_update_attempt(release.version):
+            self.lbl_update_banner.setText(
+                f"⚠ v{release.version} 자동 설치가 완료되지 않았습니다. "
+                "잠긴 프로세스 정리(또는 재부팅) 후 오른쪽 버튼으로 수동 업데이트해 주세요."
+            )
+            self.update_banner.setVisible(True)
+            self.manager.log(f"v{release.version} 자동 업데이트 반복 방지 가드 작동 (수동 버튼 대기)")
+            return
+
         self.lbl_update_banner.setText(
             f"🎉 새 버전 v{release.version} 출시!{size_txt} — 다운로드 후 자동 설치 및 재실행됩니다."
         )
@@ -1055,6 +1070,9 @@ class MainWindow(QMainWindow):
         self.lbl_update_banner.setText("⚙ 드라이브 안전 해제 후 업데이트를 설치하고 자동 재실행합니다...")
         self.manager.shutdown()
 
+        if self._pending_release:
+            record_update_attempt(self._pending_release.version)
+
         launched, launch_msg = launch_silent_upgrade(Path(installer_path))
         if not launched:
             self.manager.log(launch_msg)
@@ -1064,7 +1082,7 @@ class MainWindow(QMainWindow):
 
         self._quitting = True
         self.tray.hide()
-        QApplication.quit()
+        os._exit(0)
 
     def _on_toggle_drive(self, drive_id: str) -> None:
         st = self.manager.get_drive_state(drive_id)
