@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import time
 from typing import Any
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -33,6 +34,34 @@ from ..nas_admin import (
     OddStatus,
     format_byte_size,
 )
+
+
+def _format_duration_kr(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    mins, rem = divmod(sec, 60)
+    hrs, mins = divmod(mins, 60)
+    if hrs > 0:
+        return f"{hrs}시간 {mins:02d}분 {rem:02d}초"
+    if mins > 0:
+        return f"{mins}분 {rem:02d}초"
+    return f"{rem}초"
+
+
+def _translate_burn_stage(stage: str) -> str:
+    low = (stage or "").strip().lower()
+    if not low:
+        return "디스크 기록 중"
+    if "verify" in low:
+        return "기록 후 디스크 검증 중"
+    if "burn" in low or "writ" in low:
+        return "디스크 기록 중"
+    if "image" in low or "iso" in low or "mak" in low:
+        return "이미지 생성 중"
+    if "final" in low or "fix" in low or "close" in low:
+        return "디스크 마무리 중"
+    if "format" in low or "erase" in low:
+        return "디스크 초기화 중"
+    return stage.strip()
 
 
 class _CallWorker(QThread):
@@ -76,6 +105,10 @@ class DvdBurnerDialog(QDialog):
         self._closing = False
 
         self._burning_mode = ""  # "DATA" or "IMAGE"
+        self._burn_start_ts = 0.0
+        self._eta_anchor_ts = 0.0
+        self._eta_anchor_pct = -1
+        self._burn_resumed = False
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(1500)
         self._progress_timer.timeout.connect(self._poll_burn_progress)
@@ -86,8 +119,9 @@ class DvdBurnerDialog(QDialog):
         self._build_ui()
         self._render_disc_header(self._odd)
 
-        # Initial async loads
+        # Initial async loads (+ auto-detect ongoing burn job!)
         self._refresh_disc_info()
+        self._check_ongoing_burn_job()
         self._load_data_folder("/")
         self._load_iso_folder("/service/backup/cd-image")
 
@@ -180,6 +214,11 @@ class DvdBurnerDialog(QDialog):
         self.burn_progress_bar.setRange(0, 100)
         self.burn_progress_bar.setFixedHeight(14)
         bp.addWidget(self.burn_progress_bar)
+
+        self.lbl_burn_eta = QLabel("⏱ 경과 시간: 0초  ·  예상 남은 시간: 계산 중...")
+        self.lbl_burn_eta.setStyleSheet("font-size: 12px; font-weight: 600; color: #881337; border: none;")
+        bp.addWidget(self.lbl_burn_eta)
+
         self.burn_panel.setVisible(False)
         root.addWidget(self.burn_panel)
 
@@ -724,18 +763,46 @@ class DvdBurnerDialog(QDialog):
 
         self._spawn(lambda: self.client.burn_iso_image(self._selected_iso_path, verify=verify), _done)
 
-    def _begin_burn_ui(self, mode: str) -> None:
+    def _check_ongoing_burn_job(self) -> None:
+        """Auto-attach to an ongoing LG NAS DVD burn job if one is already running."""
+        if self._burning_mode:
+            return
+
+        def _done(res: Any) -> None:
+            if not isinstance(res, tuple) or len(res) < 2:
+                return
+            ok, job = res[0], res[1]
+            if ok and job:
+                self._begin_burn_ui(str(job), resumed=True)
+                self._poll_burn_progress()
+                self._progress_timer.start()
+
+        self._spawn(lambda: self.client.check_burn_job(), _done)
+
+    def _begin_burn_ui(self, mode: str, resumed: bool = False) -> None:
         self._burning_mode = mode
+        self._burn_resumed = resumed
+        now = time.monotonic()
+        self._burn_start_ts = now
+        self._eta_anchor_ts = now
+        self._eta_anchor_pct = -1
         self.btn_burn_data.setEnabled(False)
         self.btn_burn_iso.setEnabled(False)
         self.btn_format_disc.setEnabled(False)
         self.burn_progress_bar.setRange(0, 0)
-        self.lbl_burn_stage.setText("🔥 DVD 굽기 준비 중...")
+        self.lbl_burn_stage.setText(
+            "🔥 진행 중인 DVD 굽기 작업을 감지했습니다 — 실시간 진행률을 불러오는 중..."
+            if resumed
+            else "🔥 DVD 굽기 준비 중..."
+        )
+        self.lbl_burn_eta.setText("⏱ 경과 시간: 계산 중...  ·  예상 남은 시간: 계산 중...")
         self.burn_panel.setVisible(True)
 
     def _end_burn_ui(self) -> None:
         self._progress_timer.stop()
         self._burning_mode = ""
+        self._burn_resumed = False
+        self._eta_anchor_pct = -1
         self.burn_panel.setVisible(False)
         self._refresh_disc_info()
 
@@ -749,16 +816,45 @@ class DvdBurnerDialog(QDialog):
             ok, prog, msg = res
             if not ok or not isinstance(prog, BurnProgress):
                 return
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._burn_start_ts)
             if prog.progress < 0:
                 self.burn_progress_bar.setRange(0, 0)
-                self.lbl_burn_stage.setText("🔥 DVD 드라이브 준비 중...")
+                self.lbl_burn_stage.setText("🔥 DVD 드라이브 준비 중 (리드인/캐시 준비)...")
+                self.lbl_burn_eta.setText(f"⏱ 경과 시간: {_format_duration_kr(elapsed)}  ·  예상 남은 시간: 계산 중...")
                 return
+
+            pct = min(100, prog.progress)
             self.burn_progress_bar.setRange(0, 100)
-            self.burn_progress_bar.setValue(min(100, prog.progress))
+            self.burn_progress_bar.setValue(pct)
+            stage_kr = _translate_burn_stage(prog.stage)
             self.lbl_burn_stage.setText(
-                f"🔥 DVD 굽기 진행 중 · {prog.cur_step}/{prog.total_step} 단계 ({prog.progress}%)"
-                + (f" — {prog.stage}" if prog.stage else "")
+                f"🔥 {stage_kr} · {prog.cur_step}/{prog.total_step} 단계 ({pct}%)"
             )
+
+            # Compute ETA smoothly (handles both fresh start from 0% and mid-burn re-attach!)
+            if self._eta_anchor_pct < 0:
+                self._eta_anchor_pct = pct
+                self._eta_anchor_ts = now
+
+            eta_str = "계산 중..."
+            if pct >= 100:
+                eta_str = "곧 완료"
+            elif not self._burn_resumed and pct >= 2 and elapsed >= 3.0:
+                est_rem = elapsed * (100 - pct) / pct
+                eta_str = f"약 {_format_duration_kr(est_rem)} 남음"
+            else:
+                delta_pct = pct - self._eta_anchor_pct
+                delta_t = now - self._eta_anchor_ts
+                if delta_pct >= 2 and delta_t >= 3.0:
+                    est_rem = delta_t * (100 - pct) / delta_pct
+                    eta_str = f"약 {_format_duration_kr(est_rem)} 남음"
+
+            elapsed_label = "모니터링 경과" if self._burn_resumed else "경과 시간"
+            self.lbl_burn_eta.setText(
+                f"⏱ {elapsed_label}: {_format_duration_kr(elapsed)}  ·  예상 남은 시간: {eta_str}"
+            )
+
             if prog.done:
                 self._end_burn_ui()
                 done_msg = prog.message or "DVD 굽기가 성공적으로 완료되었습니다!"

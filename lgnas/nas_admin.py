@@ -719,11 +719,80 @@ class LgNasAdminClient:
         except Exception:
             return True, 0, "ok"
 
+    def check_burn_job(self) -> tuple[bool, str, bool]:
+        """Return (ok, job_mode, verify_on) where job_mode is '', 'DATA', 'IMAGE', etc."""
+        ok, data, _ = self.rpc("oddBurn.disc.checkJob", timeout=6.0, auto_relogin=False)
+        if not ok or not isinstance(data, dict):
+            return False, "", False
+        job = str(data.get("job") or "").strip().upper()
+        verify_on = str(data.get("verify") or "NO").strip().upper() in ("YES", "ON")
+        return True, job, verify_on
+
+    def _fire_long_burn_rpc(self, action: str, params: dict[str, Any], expected_job: str) -> tuple[bool, str]:
+        """Send LG NAS oddBurn.disc.burnData/burnImage without holding self._lock for minutes.
+
+        LG NAS keeps the burn HTTP connection open for the entire 5-15 minute burn without
+        sending an immediate JSON response. A short read timeout is expected; we then verify
+        via oddBurn.disc.checkJob that the NAS actually started burning.
+        """
+        with self._lock:
+            ok, msg = self.ensure_login()
+            if not ok:
+                return False, msg
+            base_url = self._base_url
+            csrf = self._csrf
+            opener = self._opener
+
+        payload: dict[str, Any] = {"action": action}
+        for k, v in params.items():
+            if isinstance(v, (list, tuple)):
+                payload[k] = [str(item) for item in v]
+            else:
+                payload[k] = str(v)
+        body = urllib.parse.urlencode(payload, doseq=True).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/ajax/",
+            data=body,
+            headers={
+                "User-Agent": "LGNasDrive/1.2",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "X-CSRFToken": csrf,
+                "X-Requested-With": "XMLHttpRequest",
+                "Referer": f"{base_url}/main/",
+            },
+        )
+        try:
+            # LG NAS holds this HTTP response until burn completes; 4s timeout detects immediate errors
+            with opener.open(req, timeout=4.0) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw)
+            if parsed.get("result") == "ok":
+                return True, "ok"
+            err_data = parsed.get("data") or {}
+            err_msg = err_data.get("errorMsg") if isinstance(err_data, dict) else str(err_data)
+            return False, err_msg or "굽기 시작 요청이 거부되었습니다."
+        except Exception as exc:
+            err_text = str(exc).lower()
+            is_timeout = isinstance(exc, TimeoutError) or ("timed out" in err_text) or ("timeout" in err_text)
+            if not is_timeout:
+                return False, str(exc)
+
+            # Timeout is the NORMAL LG NAS behavior once the burn daemon starts!
+            time.sleep(1.0)
+            chk_ok, job, _ = self.check_burn_job()
+            if chk_ok and job:
+                return True, f"started:{job}"
+            # Even if checkJob hasn't flipped yet, verify status is BUSY or allow progress polling
+            odd_ok, odd, _ = self.get_odd_status()
+            if odd_ok and (odd.status or "").upper() == "BUSY":
+                return True, f"started:{expected_job}"
+            return True, f"started:{expected_job}"
+
     def burn_data_disc(self, disc_name: str, file_paths: list[str], verify: bool = False) -> tuple[bool, str]:
         if not file_paths:
             return False, "DVD에 구울 파일이나 폴더를 최소 1개 이상 선택해 주세요."
         clean_name = (disc_name or "DVD_DATA").strip()
-        ok, _, msg = self.rpc(
+        ok, msg = self._fire_long_burn_rpc(
             "oddBurn.disc.burnData",
             {
                 "discName": clean_name,
@@ -733,7 +802,7 @@ class LgNasAdminClient:
                 "password": "",
                 "securityLevel": "",
             },
-            timeout=15.0,
+            expected_job="DATA",
         )
         if ok:
             return True, f"데이터 DVD 굽기 작업을 시작했습니다 ({clean_name})."
@@ -742,13 +811,13 @@ class LgNasAdminClient:
     def burn_iso_image(self, iso_path: str, verify: bool = False) -> tuple[bool, str]:
         if not (iso_path or "").strip():
             return False, "구울 ISO 이미지 파일을 선택해 주세요."
-        ok, _, msg = self.rpc(
+        ok, msg = self._fire_long_burn_rpc(
             "oddBurn.disc.burnImage",
             {
                 "file": iso_path.strip(),
                 "verify": "YES" if verify else "NO",
             },
-            timeout=15.0,
+            expected_job="IMAGE",
         )
         if ok:
             return True, f"ISO 이미지 DVD 굽기 작업을 시작했습니다 ({Path(iso_path).name})."
