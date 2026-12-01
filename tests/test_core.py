@@ -90,7 +90,8 @@ def test_rclone_env_ftp_and_sftp() -> None:
     assert env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] == "true"
     assert env["RCLONE_CONFIG_LGNAS_IDLE_TIMEOUT"] == "30s"
     assert env["RCLONE_CONFIG_LGNAS_CONCURRENCY"] == "0"
-    assert env["RCLONE_CONFIG_LGNAS_FORCE_LIST_HIDDEN"] == "true"
+    # v1.2.2: Must stay false so ProFTPD uses MLSD instead of LIST -a (which breaks [bracket] folders)
+    assert env["RCLONE_CONFIG_LGNAS_FORCE_LIST_HIDDEN"] == "false"
     attr_idx = args.index("--attr-timeout")
     assert args[attr_idx + 1] == "1s"
 

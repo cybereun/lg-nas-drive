@@ -188,7 +188,11 @@ def build_rclone_env_and_args(
         env["RCLONE_CONFIG_LGNAS_CLOSE_TIMEOUT"] = "3s"
         env["RCLONE_CONFIG_LGNAS_SHUT_TIMEOUT"] = "3s"
         env["RCLONE_CONFIG_LGNAS_NO_CHECK_UPLOAD"] = "true"
-        env["RCLONE_CONFIG_LGNAS_FORCE_LIST_HIDDEN"] = "true"
+        # IMPORTANT (v1.2.2): Keep force_list_hidden=false so rclone uses RFC 3659 MLSD!
+        # Enabling force_list_hidden=true forces legacy 'LIST -a <path>', where ProFTPD
+        # interprets square brackets '[...]' in folder names (e.g. '[1998]Movie') as shell
+        # wildcard globs and returns 0 files (empty folder / WinError 1117)!
+        env["RCLONE_CONFIG_LGNAS_FORCE_LIST_HIDDEN"] = "false"
         if route.mode == "wan" and settings.ftp_disable_epsv_on_wan:
             env["RCLONE_CONFIG_LGNAS_DISABLE_EPSV"] = "true"
 
